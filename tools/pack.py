@@ -92,6 +92,23 @@ def manifest(wasm):
     net_offset = at
     net_count = u16()
     net = [text() for _ in range(net_count)]
+    if os.environ.get("NORI_DEBUG_MANIFEST") == "1":
+        print(
+            "Manifest before signin:",
+            f"section_bytes={len(b)}",
+            f"prefix={b[:160].hex()}",
+            f"id={plugin_id!r}",
+            f"version={version!r}",
+            f"api={api}",
+            f"bits={bits}",
+            f"stage_offset={stage_offset}",
+            f"stage={stage.hex()}",
+            f"net_offset={net_offset}",
+            f"net_count={net_count}",
+            f"net={net!r}",
+            f"next_bytes={b[at:at+32].hex()}",
+            f"at={at}",
+        )
     signin, overrides = texts(), texts()
     if os.environ.get("NORI_DEBUG_MANIFEST") == "1":
         print(
