@@ -6,6 +6,7 @@ on:
     branches:
       - feature/audiomuse-mix-tuning
   pull_request:
+    types: [opened, synchronize, reopened, edited]
     branches:
       - main
 
