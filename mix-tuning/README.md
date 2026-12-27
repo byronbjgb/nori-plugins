@@ -12,7 +12,7 @@ Choose one of the five AudioMuse-AI engines:
 - **DCLAP** — POST /api/clap/search_by_song; requires CLAP and the DCLAP index.
 - **Song Alchemy** — POST /api/alchemy; uses the current song as its only ADD item and the configured temperature.
 
-Similar Song is the default engine. The API URL defaults to http://192.168.1.9:8007. Configure an API token if AudioMuse-AI authentication is enabled. The optional server name is for AudioMuse-AI multi-server installations.
+Similar Song is the default engine. Nori stores Choice values as zero-based option indexes; the first option is index 0. The API URL defaults to http://192.168.1.9:8007. Configure an API token if AudioMuse-AI authentication is enabled. The optional server name is for AudioMuse-AI multi-server installations.
 
 Eliminate duplicates applies to Similar Song and DCLAP. Radius similarity applies only to Similar Song. Song Alchemy temperature ranges from 0 to 10 and defaults to 1.
 
