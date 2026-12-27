@@ -293,6 +293,11 @@ impl Deciders for MixTuning {
             return None;
         }
 
+        let now = session::now();
+        if now.shuffle {
+            return None;
+        }
+
         let profile = session::current_profile()?;
         if profile.kind != "subsonic" {
             return None;
