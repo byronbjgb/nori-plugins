@@ -10,7 +10,8 @@ developer docs.
 | Plugin | What it adds | Extension points |
 |---|---|---|
 | `discord-presence` | Shows the song you're playing on your Discord profile, from the desktop app | `hooks`, `lifecycle` |
-| `mix-tuning` | AutoMix tuning plus AudioMuse-AI queue selection | `lifecycle` (overrides), `deciders` |
+| `audiomuse-mix` | AudioMuse-AI recommendations and Smart Fade for Navidrome/Subsonic AutoMix | `lifecycle`, `automix`, `deciders`, `slots` |
+| `mix-tuning` | Nori's native AutoMix tempo, beat matching, bass swap, filters and transition length | `lifecycle` (overrides) |
 | `moving-covers` | An album's moving cover from Apple Music, in the player | `slots` |
 | `ratings` | Rate songs and albums on a Subsonic server from their menu | `slots` |
 | `sony` | Battery, noise control and settings for Sony headphones | `device-control`, `hooks`, `lifecycle` |
