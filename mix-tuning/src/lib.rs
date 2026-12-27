@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use nori_plugin_sdk::automix::{Analysis, Transition};
 use nori_plugin_sdk::http::{Method, Request};
 use nori_plugin_sdk::types::{Header, Song, Value};
-use nori_plugin_sdk::{rows, session, settings, Automix, Category, Deciders, Glyph, Lifecycle, Manifest, Permission, Row, RowKind};
+use nori_plugin_sdk::{log, rows, session, settings, Automix, Category, Deciders, Glyph, Lifecycle, Manifest, Permission, Row, RowKind};
 
 const TEMPOS: [f64; 7] = [0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0];
 const PARTS: [(&str, &str); 4] = [
@@ -95,6 +95,35 @@ fn switch_setting(row: &str, default: bool) -> bool {
     }
 }
 
+fn diagnostics_enabled() -> bool {
+    switch_setting("diagnostics", true)
+}
+
+fn diagnostic(level: log::Level, message: &str) {
+    if diagnostics_enabled() {
+        log::write(level, message);
+    }
+}
+
+fn diagnostic_info(message: &str) {
+    diagnostic(log::Level::Info, message);
+}
+
+fn diagnostic_warn(message: &str) {
+    diagnostic(log::Level::Warn, message);
+}
+
+fn engine_name(engine: u32) -> &'static str {
+    match engine {
+        ENGINE_SIMILAR => "Similar Song",
+        ENGINE_LYRICS => "Lyrics by song",
+        ENGINE_HYPERBOLIC => "Hyperbolic Similarity",
+        ENGINE_DCLAP => "DCLAP",
+        ENGINE_ALCHEMY => "Song Alchemy",
+        _ => "Unknown",
+    }
+}
+
 fn normalize_api_base(value: String) -> Option<String> {
     let base = value.trim().trim_end_matches('/').to_string();
     (base.starts_with("http://") || base.starts_with("https://")).then_some(base)
@@ -156,7 +185,19 @@ fn server_parameter() -> Option<(&'static str, String)> {
 }
 
 fn fetch_json(method: Method, path: String, body: Option<Vec<u8>>) -> Option<serde_json::Value> {
-    for base in api_bases() {
+    let bases = api_bases();
+    if bases.is_empty() {
+        diagnostic_warn(&format!("AudioMuse request skipped: no valid server address configured; endpoint={path}"));
+        return None;
+    }
+
+    for (index, base) in bases.iter().enumerate() {
+        let server_label = if index == 0 { "primary" } else { "secondary" };
+        diagnostic_info(&format!(
+            "AudioMuse HTTP request: server={server_label} address={base} endpoint={path} method={}",
+            if matches!(method, Method::Get) { "GET" } else { "POST" }
+        ));
+
         let response = nori_plugin_sdk::http::fetch(&Request {
             method,
             url: format!("{base}{path}"),
@@ -165,16 +206,49 @@ fn fetch_json(method: Method, path: String, body: Option<Vec<u8>>) -> Option<ser
             timeout_ms: Some(8_000),
         });
 
-        let Ok(response) = response else {
-            continue;
+        let response = match response {
+            Ok(response) => response,
+            Err(error) => {
+                diagnostic_warn(&format!(
+                    "AudioMuse transport failure: server={server_label} endpoint={path} kind={:?} detail={}",
+                    error.kind, error.detail
+                ));
+                continue;
+            }
         };
+
+        diagnostic_info(&format!(
+            "AudioMuse HTTP response: server={server_label} endpoint={path} status={} body_bytes={}",
+            response.status,
+            response.body.len()
+        ));
+
         if !(200..300).contains(&response.status) {
+            diagnostic_warn(&format!(
+                "AudioMuse request rejected: server={server_label} endpoint={path} HTTP {}; trying next configured server if available",
+                response.status
+            ));
             continue;
         }
-        if let Ok(json) = serde_json::from_slice(&response.body) {
-            return Some(json);
+
+        match serde_json::from_slice(&response.body) {
+            Ok(json) => {
+                diagnostic_info(&format!(
+                    "AudioMuse JSON accepted: server={server_label} endpoint={path}"
+                ));
+                return Some(json);
+            }
+            Err(error) => {
+                diagnostic_warn(&format!(
+                    "AudioMuse invalid JSON: server={server_label} endpoint={path} parse_error={error}; trying next configured server if available"
+                ));
+            }
         }
     }
+
+    diagnostic_warn(&format!(
+        "AudioMuse request failed on all configured servers: endpoint={path}; Nori native refill will be retained"
+    ));
     None
 }
 
@@ -183,10 +257,16 @@ fn set_connection_status(row: &str, words: &str, args: &[String]) {
 }
 
 fn test_connection(setting: &str, status_row: &str) {
+    let server_label = if setting == "api_url" { "primary" } else { "secondary" };
     let Some(base) = api_base_for(setting) else {
+        diagnostic_warn(&format!("Connection test: {server_label} server has no valid HTTP(S) address."));
         set_connection_status(status_row, "connection_not_configured", &[]);
         return;
     };
+
+    diagnostic_info(&format!(
+        "Connection test started: server={server_label} address={base} endpoint=/api/active_tasks"
+    ));
 
     let result = nori_plugin_sdk::http::fetch(&Request {
         method: Method::Get,
@@ -198,19 +278,108 @@ fn test_connection(setting: &str, status_row: &str) {
 
     match result {
         Ok(response) if (200..300).contains(&response.status) => {
-            set_connection_status(status_row, "connection_ok", &[]);
+            match serde_json::from_slice::<serde_json::Value>(&response.body) {
+                Ok(value) => {
+                    diagnostic_info(&format!(
+                        "Connection test passed: server={server_label} HTTP {} JSON={} body_bytes={}",
+                        response.status,
+                        if value.is_array() { "array" } else if value.is_object() { "object" } else { "scalar" },
+                        response.body.len()
+                    ));
+                    set_connection_status(status_row, "connection_ok", &[response.status.to_string()]);
+                }
+                Err(error) => {
+                    diagnostic_warn(&format!(
+                        "Connection test received invalid JSON: server={server_label} HTTP {} parse_error={error}",
+                        response.status
+                    ));
+                    set_connection_status(status_row, "connection_invalid_json", &[]);
+                }
+            }
         }
         Ok(response) if response.status == 401 || response.status == 403 => {
-            set_connection_status(status_row, "connection_unauthorized", &[]);
+            diagnostic_warn(&format!(
+                "Connection test authentication rejected: server={server_label} HTTP {}. Check API Key and AudioMuse authentication settings.",
+                response.status
+            ));
+            set_connection_status(status_row, "connection_unauthorized", &[response.status.to_string()]);
         }
         Ok(response) => {
+            diagnostic_warn(&format!(
+                "Connection test received HTTP error: server={server_label} HTTP {} body_bytes={}",
+                response.status, response.body.len()
+            ));
             set_connection_status(
                 status_row,
                 "connection_http_error",
                 &[response.status.to_string()],
             );
         }
-        Err(_) => set_connection_status(status_row, "connection_failed", &[]),
+        Err(error) => {
+            diagnostic_warn(&format!(
+                "Connection test transport failure: server={server_label} kind={:?} detail={}",
+                error.kind, error.detail
+            ));
+            set_connection_status(
+                status_row,
+                "connection_transport_error",
+                &[format!("{:?}", error.kind)],
+            );
+        }
+    }
+}
+
+fn test_selected_engine() {
+    let engine = choice_setting("engine", ENGINE_SIMILAR);
+    diagnostic_info(&format!(
+        "Selected-engine test started: engine={} ({})",
+        engine,
+        engine_name(engine)
+    ));
+
+    let Some(profile) = session::current_profile() else {
+        set_connection_status("engine_status", "engine_test_no_profile", &[]);
+        diagnostic_warn("Selected-engine test stopped: no active music profile.");
+        return;
+    };
+    if profile.kind != "subsonic" {
+        set_connection_status("engine_status", "engine_test_wrong_profile", &[profile.kind]);
+        diagnostic_warn(&format!(
+            "Selected-engine test stopped: active profile kind={} (requires Subsonic/Navidrome).",
+            profile.kind
+        ));
+        return;
+    }
+
+    let now = session::now();
+    let Some(seed) = now.song else {
+        set_connection_status("engine_status", "engine_test_no_song", &[]);
+        diagnostic_warn("Selected-engine test stopped: no current song. Start a track from the Navidrome/Subsonic profile and retry.");
+        return;
+    };
+
+    diagnostic_info(&format!(
+        "Selected-engine test using current song as seed; engine={} ({}) requested_recommendations=1",
+        engine,
+        engine_name(engine)
+    ));
+
+    match recommendations(&seed.id, 1) {
+        Some(ids) => {
+            diagnostic_info(&format!(
+                "Selected-engine test passed: engine={} returned_usable_track_ids={}",
+                engine_name(engine),
+                ids.len()
+            ));
+            set_connection_status("engine_status", "engine_test_ok", &[ids.len().to_string()]);
+        }
+        None => {
+            diagnostic_warn(&format!(
+                "Selected-engine test failed or returned no usable tracks: engine={}. Check the preceding HTTP/JSON diagnostics and whether this engine's index is available.",
+                engine_name(engine)
+            ));
+            set_connection_status("engine_status", "engine_test_failed", &[]);
+        }
     }
 }
 
@@ -225,10 +394,16 @@ fn mix_limit(nori_count: u32, configured_count: f64) -> u32 {
 
 fn recommendations(seed_id: &str, count: u32) -> Option<Vec<String>> {
     if seed_id.is_empty() || count == 0 {
+        diagnostic_warn("Recommendation request skipped: empty seed ID or requested count is zero.");
         return None;
     }
 
     let engine = choice_setting("engine", ENGINE_SIMILAR);
+    diagnostic_info(&format!(
+        "Building AudioMuse recommendations: engine={} ({}) requested_count={count}",
+        engine,
+        engine_name(engine)
+    ));
     let server = server_parameter();
 
     let response = match engine {
@@ -306,13 +481,33 @@ fn recommendations(seed_id: &str, count: u32) -> Option<Vec<String>> {
         _ => return None,
     };
 
-    extract_track_ids(response, count, seed_id)
+    let ids = extract_track_ids(response, count, seed_id);
+    match &ids {
+        Some(ids) => diagnostic_info(&format!(
+            "AudioMuse recommendation parsing complete: engine={} usable_unique_ids={} requested_count={count}",
+            engine_name(engine),
+            ids.len()
+        )),
+        None => diagnostic_warn(&format!(
+            "AudioMuse returned no usable recommendation IDs for engine={} ({}); expected item_id values in an array or results array.",
+            engine,
+            engine_name(engine)
+        )),
+    }
+    ids
 }
 
 fn extract_track_ids(response: serde_json::Value, count: u32, seed_id: &str) -> Option<Vec<String>> {
-    let tracks = response
+    let tracks = match response
         .as_array()
-        .or_else(|| response.get("results").and_then(serde_json::Value::as_array))?;
+        .or_else(|| response.get("results").and_then(serde_json::Value::as_array))
+    {
+        Some(tracks) => tracks,
+        None => {
+            diagnostic_warn("AudioMuse response shape is not a JSON array and has no results array.");
+            return None;
+        }
+    };
 
     let mut ids = Vec::with_capacity(count as usize);
     for track in tracks {
@@ -339,7 +534,12 @@ fn extract_track_ids(response: serde_json::Value, count: u32, seed_id: &str) -> 
         }
     }
 
-    (!ids.is_empty()).then_some(ids)
+    if ids.is_empty() {
+        diagnostic_warn("AudioMuse response contained no usable item_id values after removing seed and duplicates.");
+        None
+    } else {
+        Some(ids)
+    }
 }
 
 fn seconds_to_ms(track: &serde_json::Value, field: &str) -> Option<u32> {
@@ -474,6 +674,7 @@ impl Lifecycle for MixTuning {
         match id.as_str() {
             "test_primary" => test_connection("api_url", "primary_status"),
             "test_secondary" => test_connection("api_url_secondary", "secondary_status"),
+            "test_engine" => test_selected_engine(),
             _ => {}
         }
     }
@@ -506,58 +707,110 @@ impl Deciders for MixTuning {
     fn autofill(
         &mut self,
         queue_tail: Vec<Song>,
-        _nori: Vec<String>,
+        nori: Vec<String>,
         count: u32,
     ) -> Option<Vec<String>> {
         self.smart_fade_cues.clear();
-        if !switch_setting("audiomuse_enabled", true)
-            || !matches!(settings::effective("autoMix"), Some(Value::Choice(mode)) if mode > 0)
-        {
+        diagnostic_info(&format!(
+            "AutoMix autofill invoked: queue_tail_songs={} nori_native_suggestions={} nori_requested_count={count}",
+            queue_tail.len(),
+            nori.len()
+        ));
+
+        if !switch_setting("audiomuse_enabled", true) {
+            diagnostic_info("AutoMix autofill skipped: AudioMuse integration switch is disabled.");
+            return None;
+        }
+        if !matches!(settings::effective("autoMix"), Some(Value::Choice(mode)) if mode > 0) {
+            diagnostic_info("AutoMix autofill skipped: Nori AutoMix is not enabled in the active settings.");
             return None;
         }
 
         let now = session::now();
         if now.shuffle {
+            diagnostic_info("AutoMix autofill skipped: shuffle is enabled.");
             return None;
         }
 
-        let profile = session::current_profile()?;
+        let Some(profile) = session::current_profile() else {
+            diagnostic_warn("AutoMix autofill skipped: no active music profile.");
+            return None;
+        };
         if profile.kind != "subsonic" {
+            diagnostic_info(&format!(
+                "AutoMix autofill skipped: active profile kind={} instead of Subsonic/Navidrome.",
+                profile.kind
+            ));
             return None;
         }
 
-        let seed = queue_tail.last()?;
+        let Some(seed) = queue_tail.last() else {
+            diagnostic_warn("AutoMix autofill skipped: Nori supplied an empty queue tail; no seed song is available.");
+            return None;
+        };
         if seed.external {
+            diagnostic_info("AutoMix autofill skipped: last queued song is an external/provider track.");
             return None;
         }
         let seed_id = seed.id.clone();
 
-        // Keep each AudioMuse recommendation batch bounded, even if Nori requests more.
+        // Songs per Mix is a maximum. Nori's smaller requested count always wins.
         let configured_count = level_setting("tracks_per_mix", DEFAULT_TRACKS_PER_MIX as f64);
-        let count = mix_limit(count, configured_count);
+        let requested_count = count;
+        let count = mix_limit(requested_count, configured_count);
+        diagnostic_info(&format!(
+            "AutoMix recommendation limits: configured_max={} nori_requested={} effective_request={count}; this setting is a maximum, not a guarantee of exactly that many songs.",
+            configured_count.round() as u32,
+            requested_count
+        ));
         if count == 0 {
+            diagnostic_warn("AutoMix autofill skipped: effective recommendation count is zero.");
             return None;
         }
 
-        let tracks = recommendations(&seed_id, count)?;
+        let Some(tracks) = recommendations(&seed_id, count) else {
+            diagnostic_warn("AutoMix autofill fallback: AudioMuse did not provide usable recommendations; keeping Nori's native refill.");
+            return None;
+        };
+
         let tracks = if switch_setting("smart_fade", false) {
+            diagnostic_info("Smart Fade enabled: requesting AudioMuse recording-search reorder and fade cues.");
             match smart_fade_recommendations(&seed_id, &tracks) {
                 Some((ordered, cues)) => {
+                    diagnostic_info(&format!(
+                        "Smart Fade succeeded: reordered_tracks={} transition_cues={}",
+                        ordered.len(),
+                        cues.len()
+                    ));
                     self.smart_fade_cues = cues;
                     ordered
                 }
-                // Smart Fade needs AudioMuse's neural-fingerprint index. If it is
-                // unavailable, retain the valid AudioMuse recommendations unchanged.
-                None => tracks,
+                None => {
+                    diagnostic_warn("Smart Fade unavailable or response unusable; keeping the selected engine's recommendation order and Nori's native transition plan.");
+                    tracks
+                }
             }
         } else {
+            diagnostic_info("Smart Fade disabled; using selected engine order and Nori's native transition plan.");
             tracks
         };
         let selected: Vec<String> = tracks.into_iter().take(count as usize).collect();
 
         if selected.is_empty() {
+            diagnostic_warn("AutoMix autofill fallback: no recommendations remained after filtering; keeping Nori's native refill.");
             None
         } else {
+            diagnostic_info(&format!(
+                "AutoMix autofill completed: AudioMuse_selected={} nori_native_suggestions_replaced={} requested_max={count}",
+                selected.len(),
+                nori.len()
+            ));
+            if selected.len() < count as usize {
+                diagnostic_warn(&format!(
+                    "AudioMuse supplied {} usable tracks, fewer than the requested maximum of {count}; Nori will receive only those tracks.",
+                    selected.len()
+                ));
+            }
             Some(selected)
         }
     }
@@ -599,6 +852,9 @@ const MANIFEST: Manifest = Manifest {
         Row::switch("radius_similarity", true).hint("radius_hint"),
         Row::switch("smart_fade", false).hint("smart_fade_hint"),
         Row::new("api_section", RowKind::Section),
+        Row::switch("diagnostics", true).hint("diagnostics_hint"),
+        Row::new("test_engine", RowKind::Action).glyph(Glyph::Search),
+        Row::new("engine_status", RowKind::Status),
         Row::new("api_url", RowKind::Text).hint("api_url_hint"),
         Row::new("test_primary", RowKind::Action).glyph(Glyph::Globe),
         Row::new("primary_status", RowKind::Status),
