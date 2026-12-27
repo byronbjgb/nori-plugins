@@ -12,12 +12,12 @@ const PARTS: [(&str, &str); 4] = [
     ("keep_pitch", "autoMix.keepPitch"),
 ];
 const DEFAULT_API_URL: &str = "http://192.168.1.9:8007";
-// Choice values from Nori are one-based (the original tempo row uses the same convention).
-const ENGINE_SIMILAR: u32 = 1;
-const ENGINE_LYRICS: u32 = 2;
-const ENGINE_HYPERBOLIC: u32 = 3;
-const ENGINE_DCLAP: u32 = 4;
-const ENGINE_ALCHEMY: u32 = 5;
+// Nori Choice values are zero-based option indexes, as defined by Row::choice.
+const ENGINE_SIMILAR: u32 = 0;
+const ENGINE_LYRICS: u32 = 1;
+const ENGINE_HYPERBOLIC: u32 = 2;
+const ENGINE_DCLAP: u32 = 3;
+const ENGINE_ALCHEMY: u32 = 4;
 const MAX_TRACKS_PER_MIX: u32 = 20;
 
 #[derive(Default)]
@@ -150,7 +150,7 @@ fn recommendations(seed_id: &str, count: u32) -> Option<Vec<String>> {
         return None;
     }
 
-    let engine = choice_setting("engine", ENGINE_LYRICS);
+    let engine = choice_setting("engine", ENGINE_SIMILAR);
     let base = api_base();
     let server = server_parameter();
 
@@ -374,12 +374,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn engine_choices_follow_noris_one_based_choice_values() {
-        assert_eq!(ENGINE_SIMILAR, 1);
-        assert_eq!(ENGINE_LYRICS, 2);
-        assert_eq!(ENGINE_HYPERBOLIC, 3);
-        assert_eq!(ENGINE_DCLAP, 4);
-        assert_eq!(ENGINE_ALCHEMY, 5);
+    fn engine_choices_follow_noris_zero_based_choice_indexes() {
+        assert_eq!(ENGINE_SIMILAR, 0);
+        assert_eq!(ENGINE_LYRICS, 1);
+        assert_eq!(ENGINE_HYPERBOLIC, 2);
+        assert_eq!(ENGINE_DCLAP, 3);
+        assert_eq!(ENGINE_ALCHEMY, 4);
+        assert_eq!(choice_setting("engine", ENGINE_SIMILAR), ENGINE_SIMILAR);
     }
 
     #[test]
