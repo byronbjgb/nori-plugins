@@ -1,10 +1,10 @@
-name: Verify Mix Tuning # 0.5.1 song-context AutoMix queue replacement
+name: Verify Mix Tuning and AudioMuse Mix split
 
 on:
   workflow_dispatch:
   push:
     branches:
-      - feature/audiomuse-mix-tuning
+      - feature/audiomuse-standalone
   pull_request:
     types: [opened, synchronize, reopened, edited]
     branches:
@@ -28,15 +28,22 @@ jobs:
         with:
           python-version: "3.x"
 
-      - name: Run Mix Tuning tests
-        run: cargo test -p mix-tuning --locked
+      - name: Run split plugin tests
+        run: cargo test -p mix-tuning -p audiomuse-mix --locked
 
-      - name: Build and package Nori plugin
-        run: python3 tools/pack.py mix-tuning
+      - name: Build and package both plugins
+        run: python3 tools/pack.py mix-tuning audiomuse-mix
 
-      - name: Upload installable plugin
+      - name: Upload Mix Tuning plugin
         uses: actions/upload-artifact@v4
         with:
-          name: mix-tuning-0.5.1-noriplugin
-          path: dist/mix-tuning-0.5.1.noriplugin
+          name: mix-tuning-0.6.0-noriplugin
+          path: dist/mix-tuning-0.6.0.noriplugin
+          if-no-files-found: error
+
+      - name: Upload AudioMuse Mix plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: audiomuse-mix-0.1.0-noriplugin
+          path: dist/audiomuse-mix-0.1.0.noriplugin
           if-no-files-found: error
