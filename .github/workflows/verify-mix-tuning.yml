@@ -1,4 +1,4 @@
-name: Verify Mix Tuning # 0.5.0 song-context AutoMix queue replacement
+name: Verify Mix Tuning # 0.5.1 song-context AutoMix queue replacement
 
 on:
   workflow_dispatch:
@@ -37,6 +37,6 @@ jobs:
       - name: Upload installable plugin
         uses: actions/upload-artifact@v4
         with:
-          name: mix-tuning-0.5.0-noriplugin
-          path: dist/mix-tuning-0.5.0.noriplugin
+          name: mix-tuning-0.5.1-noriplugin
+          path: dist/mix-tuning-0.5.1.noriplugin
           if-no-files-found: error

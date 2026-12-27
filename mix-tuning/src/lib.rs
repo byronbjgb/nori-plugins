@@ -706,19 +706,68 @@ impl Lifecycle for MixTuning {
     }
 }
 
+
+/// Reads the complete queue in SDK-sized pages (the host caps each page at 500 songs).
+fn read_queue_ids() -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut offset = 0_u32;
+    let total = session::queue_length();
+    while offset < total {
+        let page = session::queue(offset, 500);
+        if page.is_empty() { break; }
+        offset += page.len() as u32;
+        ids.extend(page.into_iter().map(|song| song.id));
+    }
+    ids
+}
+
+fn is_subsequence<T: PartialEq>(needle: &[T], haystack: &[T]) -> bool {
+    let mut at = 0;
+    for item in haystack {
+        if needle.get(at) == Some(item) {
+            at += 1;
+            if at == needle.len() { return true; }
+        }
+    }
+    needle.is_empty()
+}
+
+/// Finds Nori's hand-added mix even when it inserts it before remaining AutoMix suggestions.
+fn find_context_mix_start(before: &[String], after: &[String], expected: &[String]) -> Option<usize> {
+    if expected.is_empty() || after.len() < expected.len() { return None; }
+    for start in 0..=after.len() - expected.len() {
+        if after[start..start + expected.len()] != *expected { continue; }
+        let mut remaining = Vec::with_capacity(after.len() - expected.len());
+        remaining.extend_from_slice(&after[..start]);
+        remaining.extend_from_slice(&after[start + expected.len()..]);
+        if !is_subsequence(&remaining, before) { continue; }
+        let mut old_counts = HashMap::<&str, usize>::new();
+        let mut retained_counts = HashMap::<&str, usize>::new();
+        for id in before { *old_counts.entry(id.as_str()).or_default() += 1; }
+        for id in &remaining { *retained_counts.entry(id.as_str()).or_default() += 1; }
+        let safe = old_counts.iter().all(|(id, old_count)| {
+            let retained = retained_counts.get(id).copied().unwrap_or(0);
+            retained <= *old_count
+                && (*old_count == retained || expected.iter().any(|added| added.as_str() == *id))
+        }) && retained_counts.iter().all(|(id, retained)| {
+            *retained <= old_counts.get(id).copied().unwrap_or(0)
+        });
+        if safe { return Some(start); }
+    }
+    None
+}
+
 impl MixTuning {
     /// Builds a complete mix from the song selected in Nori's context menu.
-    /// Recommendations are resolved and appended before the existing queue is touched,
-    /// so a failed AudioMuse request or an invalid ID leaves the current queue intact.
+    /// Nori inserts hand-added songs according to queue-hand rules, not necessarily at
+    /// the physical end. Match the inserted sequence before removing the old entries.
     fn create_context_mix(&mut self, seed: Song) {
         self.smart_fade_cues.clear();
-
         if !switch_setting("audiomuse_enabled", true) {
             diagnostic_info("Context AutoMix skipped: AudioMuse integration is disabled.");
             notices::show(notices::Tone::Problem, "mix_audiomuse_disabled", &[]);
             return;
         }
-
         let Some(profile) = session::current_profile() else {
             diagnostic_warn("Context AutoMix skipped: no active music profile.");
             notices::show(notices::Tone::Problem, "mix_profile_required", &[]);
@@ -733,17 +782,13 @@ impl MixTuning {
             return;
         }
 
-        let total_limit = configured_mix_size(level_setting(
-            "tracks_per_mix",
-            DEFAULT_TRACKS_PER_MIX as f64,
-        ));
+        let total_limit = configured_mix_size(level_setting("tracks_per_mix", DEFAULT_TRACKS_PER_MIX as f64));
         let requested_recommendations = mix_recommendation_count(total_limit);
         diagnostic_info(&format!(
             "Context AutoMix started: engine={} ({}) total_limit={} requested_recommendations={}",
             choice_setting("engine", ENGINE_SIMILAR),
             engine_name(choice_setting("engine", ENGINE_SIMILAR)),
-            total_limit,
-            requested_recommendations
+            total_limit, requested_recommendations
         ));
 
         let mut tracks = if requested_recommendations == 0 {
@@ -760,71 +805,60 @@ impl MixTuning {
         if switch_setting("smart_fade", false) && !tracks.is_empty() {
             diagnostic_info("Context AutoMix: applying optional AudioMuse Smart Fade ordering.");
             match smart_fade_recommendations(&seed.id, &tracks) {
-                Some((ordered, cues)) => {
-                    self.smart_fade_cues = cues;
-                    tracks = ordered;
-                }
-                None => diagnostic_warn(
-                    "Context AutoMix: Smart Fade unavailable; retaining selected-engine recommendation order and Nori transition plan.",
-                ),
+                Some((ordered, cues)) => { self.smart_fade_cues = cues; tracks = ordered; }
+                None => diagnostic_warn("Context AutoMix: Smart Fade unavailable; retaining selected-engine recommendation order and Nori transition plan."),
             }
         }
 
         let mut ids = Vec::with_capacity(1 + tracks.len());
         ids.push(seed.id.clone());
         ids.extend(tracks.into_iter().take(requested_recommendations as usize));
-        if ids.is_empty() {
-            notices::show(notices::Tone::Problem, "mix_no_recommendations", &[]);
-            return;
-        }
 
-        // Append first: session::add resolves every ID before changing the queue. Nori may
-        // drop matching AutoMix entries while adding, so derive the old-queue boundary from
-        // the actual appended suffix rather than from a length captured before the add.
+        let was_shuffle = session::now().shuffle;
+        if was_shuffle { session::set_shuffle(false); }
+        let before = read_queue_ids();
+        diagnostic_info(&format!(
+            "Context AutoMix queue snapshot: previous_tracks={} requested_mix_tracks={}",
+            before.len(), ids.len()
+        ));
+
         if let Err(error) = session::add(&ids, false) {
+            if was_shuffle { session::set_shuffle(true); }
             diagnostic_warn(&format!(
-                "Context AutoMix cancelled: Nori could not resolve the complete new mix ({:?}); existing queue was not changed.",
+                "Context AutoMix cancelled: Nori could not resolve the complete new mix ({:?}); existing queue was not intentionally removed.",
                 error.kind
             ));
             notices::show(notices::Tone::Problem, "mix_add_failed", &[]);
             return;
         }
 
-        let new_queue_len = session::queue_length();
-        let old_queue_len = new_queue_len.saturating_sub(ids.len() as u32);
-        let appended = session::queue(old_queue_len, ids.len() as u32);
-        let suffix_matches = appended.len() == ids.len()
-            && appended.iter().map(|song| song.id.as_str()).eq(ids.iter().map(String::as_str));
-        if !suffix_matches {
-            diagnostic_warn("Context AutoMix cancelled: Nori's queue did not retain the requested mix as an intact suffix; refusing to remove the existing queue.");
-            // Best-effort cleanup of the songs appended by this action. The original queue
-            // is retained; any matching automatic entries Nori deduplicated remain Nori-managed.
-            for index in (old_queue_len..new_queue_len).rev() {
-                session::remove(index);
-            }
+        let after = read_queue_ids();
+        let Some(mix_start) = find_context_mix_start(&before, &after, &ids) else {
+            if was_shuffle { session::set_shuffle(true); }
+            diagnostic_warn(&format!(
+                "Context AutoMix could not safely identify the inserted mix: previous_tracks={} current_tracks={} requested_tracks={}; old queue entries were not removed.",
+                before.len(), after.len(), ids.len()
+            ));
             notices::show(notices::Tone::Problem, "mix_add_failed", &[]);
             return;
-        }
+        };
 
-        // An ordered AudioMuse mix must not be shuffled. Remove old entries from the end
-        // toward the beginning so the appended mix remains intact at the front.
-        session::set_shuffle(false);
-        for index in (0..old_queue_len).rev() {
-            session::remove(index);
+        let mix_end = mix_start + ids.len();
+        diagnostic_info(&format!(
+            "Context AutoMix insertion verified: position={}..{} queue_tracks_before={} queue_tracks_after={}",
+            mix_start, mix_end, before.len(), after.len()
+        ));
+        for index in (0..after.len()).rev() {
+            if index < mix_start || index >= mix_end { session::remove(index as u32); }
         }
+        session::set_shuffle(false);
         session::play_at(0);
 
         diagnostic_info(&format!(
             "Context AutoMix completed: total_tracks={} recommendations={} replaced_queue_tracks={}",
-            ids.len(),
-            ids.len().saturating_sub(1),
-            old_queue_len
+            ids.len(), ids.len().saturating_sub(1), after.len().saturating_sub(ids.len())
         ));
-        notices::show(
-            notices::Tone::Info,
-            "mix_created",
-            &[ids.len().to_string()],
-        );
+        notices::show(notices::Tone::Info, "mix_created", &[ids.len().to_string()]);
     }
 }
 
@@ -1070,6 +1104,30 @@ mod tests {
         assert_eq!(ENGINE_HYPERBOLIC, 2);
         assert_eq!(ENGINE_DCLAP, 3);
         assert_eq!(ENGINE_ALCHEMY, 4);
+    }
+
+    #[test]
+    fn context_mix_is_found_before_remaining_automix_entries() {
+        let before = vec!["current".to_string(), "picked".to_string(), "auto-a".to_string(), "auto-b".to_string()];
+        let after = vec!["current".to_string(), "picked".to_string(), "seed".to_string(), "rec-a".to_string(), "rec-b".to_string(), "auto-b".to_string()];
+        let expected = vec!["seed".to_string(), "rec-a".to_string(), "rec-b".to_string()];
+        assert_eq!(find_context_mix_start(&before, &after, &expected), Some(2));
+    }
+
+    #[test]
+    fn context_mix_accepts_nori_removing_only_matching_auto_entries() {
+        let before = vec!["current".to_string(), "old-auto".to_string(), "keep".to_string()];
+        let after = vec!["current".to_string(), "seed".to_string(), "new".to_string(), "keep".to_string()];
+        let expected = vec!["seed".to_string(), "new".to_string()];
+        assert_eq!(find_context_mix_start(&before, &after, &expected), Some(1));
+    }
+
+    #[test]
+    fn context_mix_rejects_unrelated_queue_mutations() {
+        let before = vec!["current".to_string(), "old".to_string(), "keep".to_string()];
+        let after = vec!["current".to_string(), "seed".to_string(), "new".to_string(), "unrelated".to_string()];
+        let expected = vec!["seed".to_string(), "new".to_string()];
+        assert_eq!(find_context_mix_start(&before, &after, &expected), None);
     }
 
     #[test]
