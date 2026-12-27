@@ -416,8 +416,8 @@ checksum = "610a5acd306ec67f907abe5567859a3c693fb9886eb1f012ab8f2a47bef3db51"
 
 [[package]]
 name = "nori-plugin-sdk"
-version = "1.4.0-beta.1"
-source = "git+https://github.com/norifm/nori#1d688ba7a5c4012362d8d3ebcc01b1c37ba5a8f8"
+version = "1.4.0-beta.2"
+source = "git+https://github.com/norifm/nori?rev=bf38479ef4c033dc1ca6606721e4bad44c5b15c8#bf38479ef4c033dc1ca6606721e4bad44c5b15c8"
 dependencies = [
  "wit-bindgen",
  "wit-parser",
