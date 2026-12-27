@@ -1,4 +1,4 @@
-name: Verify Mix Tuning
+name: Verify Mix Tuning # 0.4.5 dual-server configuration
 
 on:
   workflow_dispatch:
