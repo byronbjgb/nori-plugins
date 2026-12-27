@@ -45,6 +45,7 @@ api_url_secondary_hint = "Optional fallback, for example your Tailscale IP or Ma
 test_secondary = "Test secondary connection"
 secondary_status = "Secondary connection status"
 connection_ok = "Connected; AudioMuse-AI responded successfully."
+connection_not_tested = "Not tested since the address or API Key changed."
 connection_unauthorized = "Authentication failed. Check the API Key."
 connection_http_error = "Server responded with HTTP {0}."
 connection_failed = "Could not reach this server. Check the address, port and network."
