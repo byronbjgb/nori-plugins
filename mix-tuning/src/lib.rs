@@ -227,10 +227,10 @@ fn recommendations(seed_id: &str, count: u32) -> Option<Vec<String>> {
         _ => return None,
     };
 
-    extract_track_ids(response, count)
+    extract_track_ids(response, count, seed_id)
 }
 
-fn extract_track_ids(response: serde_json::Value, count: u32) -> Option<Vec<String>> {
+fn extract_track_ids(response: serde_json::Value, count: u32, seed_id: &str) -> Option<Vec<String>> {
     let tracks = response
         .as_array()
         .or_else(|| response.get("results").and_then(serde_json::Value::as_array))?;
@@ -249,7 +249,7 @@ fn extract_track_ids(response: serde_json::Value, count: u32) -> Option<Vec<Stri
                 value.as_u64().map(|number| number.to_string())
             })
         });
-        let Some(id) = id.filter(|id| !id.is_empty()) else {
+        let Some(id) = id.filter(|id| !id.is_empty() && id != seed_id) else {
             continue;
         };
         if !ids.contains(&id) {
@@ -376,13 +376,14 @@ mod tests {
         let response = serde_json::json!({
             "results": [
                 {"item_id": "seed", "is_seed": true},
+                {"item_id": "seed"},
                 {"item_id": "track-a"},
                 {"item_id": "track-a"},
                 {"item_id": "track-b"}
             ]
         });
         assert_eq!(
-            extract_track_ids(response, 2),
+            extract_track_ids(response, 2, "seed"),
             Some(vec!["track-a".to_string(), "track-b".to_string()])
         );
     }
