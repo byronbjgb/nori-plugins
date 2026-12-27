@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use nori_plugin_sdk::http::{Method, Request};
 use nori_plugin_sdk::types::{Header, Song, Value};
-use nori_plugin_sdk::{rows, settings, Category, Deciders, Lifecycle, Manifest, Row, RowKind};
+use nori_plugin_sdk::{rows, session, settings, Category, Deciders, Lifecycle, Manifest, Permission, Row, RowKind};
 
 const TEMPOS: [f64; 7] = [0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0];
 const PARTS: [(&str, &str); 4] = [
@@ -282,10 +282,15 @@ impl Deciders for MixTuning {
     fn autofill(
         &mut self,
         queue_tail: Vec<Song>,
-        nori: Vec<String>,
+        _nori: Vec<String>,
         count: u32,
     ) -> Option<Vec<String>> {
         if !switch_setting("audiomuse_enabled", true) {
+            return None;
+        }
+
+        let profile = session::current_profile()?;
+        if profile.kind != "subsonic" {
             return None;
         }
 
@@ -295,9 +300,16 @@ impl Deciders for MixTuning {
         }
         let seed_id = seed.id.clone();
 
-        let mut already_queued: HashSet<String> =
-            queue_tail.into_iter().map(|song| song.id).collect();
-        already_queued.extend(nori);
+        let queue_length = session::queue_length();
+        let queue_start = queue_length.saturating_sub(500);
+        let mut already_queued: HashSet<String> = session::queue(
+            queue_start,
+            queue_length.saturating_sub(queue_start),
+        )
+        .into_iter()
+        .map(|song| song.id)
+        .collect();
+        already_queued.extend(queue_tail.into_iter().map(|song| song.id));
 
         let tracks = recommendations(&seed_id, count)?;
         let selected: Vec<String> = tracks
@@ -316,6 +328,7 @@ impl Deciders for MixTuning {
 
 const MANIFEST: Manifest = Manifest {
     net: &["lan"],
+    permissions: &[Permission::PlaybackRead],
     overrides: &[
         "autoMix.longestSec",
         "autoMix.tempoPct",
