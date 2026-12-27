@@ -390,7 +390,7 @@ mod tests {
 
     #[test]
     fn tuning_rows_keep_their_original_override_behavior() {
-        match laid("tempo", &Value::Choice(4)) {
+        match laid("tempo", &Value::Choice(3)) {
             Some(("autoMix.tempoPct", Some(Value::Level(value)))) => {
                 assert!((value - 4.0).abs() < f64::EPSILON);
             }
