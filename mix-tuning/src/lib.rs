@@ -564,7 +564,7 @@ impl Deciders for MixTuning {
 }
 
 const MANIFEST: Manifest = Manifest {
-    net: &["lan"],
+    // LAN hosts plus Tailscale MagicDNS; raw 100.64/10 IPs are not classified as LAN by Nori.\n    net: &["lan", "*.ts.net"],
     permissions: &[Permission::PlaybackRead],
     overrides: &[
         "autoMix.longestSec",
