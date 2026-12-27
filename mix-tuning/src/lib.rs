@@ -457,6 +457,17 @@ impl Lifecycle for MixTuning {
 
     fn changed(&mut self, row: String, value: Value) {
         follow(&row, &value);
+        match row.as_str() {
+            "api_url" => set_connection_status("primary_status", "connection_not_tested", &[]),
+            "api_url_secondary" => {
+                set_connection_status("secondary_status", "connection_not_tested", &[])
+            }
+            "api_token" => {
+                set_connection_status("primary_status", "connection_not_tested", &[]);
+                set_connection_status("secondary_status", "connection_not_tested", &[]);
+            }
+            _ => {}
+        }
     }
 
     fn action(&mut self, id: String) {
