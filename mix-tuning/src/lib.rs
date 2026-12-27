@@ -23,6 +23,10 @@ struct SmartFadeCue {
     in_start_ms: u32,
 }
 
+fn smart_fade_points(cue: SmartFadeCue, duration_ms: u32) -> (u32, u32) {
+    (cue.out_end_ms.saturating_sub(duration_ms), cue.in_start_ms)
+}
+
 #[derive(Default)]
 struct MixTuning {
     smart_fade_cues: HashMap<(String, String), SmartFadeCue>,
@@ -231,7 +235,7 @@ fn parse_smart_fade_order(
         returned.push(id.to_string());
     }
 
-    if !returned.iter().any(|id| id != seed_id) {
+    if !returned.iter().any(|id| id.as_str() != seed_id) {
         return None;
     }
 
@@ -324,12 +328,11 @@ impl Automix for MixTuning {
         }
 
         let key = (outgoing.id, incoming.id);
-        let cue = self.smart_fade_cues.get(&key)?;
+        let cue = *self.smart_fade_cues.get(&key)?;
         let mut plan = nori;
         // AudioMuse gives the song's end cue; Nori expects the beginning of
         // its transition. Keep Nori's duration and move its incoming cue.
-        plan.out_start_ms = cue.out_end_ms.saturating_sub(plan.duration_ms);
-        plan.in_start_ms = cue.in_start_ms;
+        (plan.out_start_ms, plan.in_start_ms) = smart_fade_points(cue, plan.duration_ms);
         Some(plan)
     }
 }
@@ -486,6 +489,13 @@ mod tests {
             cues.get(&("track-b".to_string(), "track-a".to_string())),
             Some(&SmartFadeCue { out_end_ms: 150_000, in_start_ms: 10_000 })
         );
+    }
+
+    #[test]
+    fn smart_fade_cues_keep_noris_transition_duration() {
+        let cue = SmartFadeCue { out_end_ms: 100_000, in_start_ms: 5_000 };
+        assert_eq!(smart_fade_points(cue, 8_000), (92_000, 5_000));
+        assert_eq!(smart_fade_points(cue, 120_000), (0, 5_000));
     }
 
     #[test]
