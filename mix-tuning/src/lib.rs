@@ -817,7 +817,8 @@ impl Deciders for MixTuning {
 }
 
 const MANIFEST: Manifest = Manifest {
-    // LAN hosts plus Tailscale MagicDNS; raw 100.64/10 IPs are not classified as LAN by Nori.\n    net: &["lan", "*.ts.net"],
+    // LAN hosts plus Tailscale MagicDNS; raw 100.64/10 IPs are not classified as LAN by Nori.
+    net: &["lan", "*.ts.net"],
     permissions: &[Permission::PlaybackRead],
     overrides: &[
         "autoMix.longestSec",
@@ -873,6 +874,11 @@ nori_plugin_sdk::plugin!(MixTuning, MANIFEST, lifecycle, automix, deciders);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manifest_includes_required_network_hosts() {
+        assert_eq!(MANIFEST.net, &["lan", "*.ts.net"]);
+    }
 
     #[test]
     fn engine_choices_follow_noris_zero_based_choice_indexes() {
