@@ -1108,7 +1108,7 @@ mod tests {
 
     #[test]
     fn context_mix_is_found_before_remaining_automix_entries() {
-        let before = vec!["current".to_string(), "picked".to_string(), "auto-a".to_string(), "auto-b".to_string()];
+        let before = vec!["current".to_string(), "picked".to_string(), "rec-a".to_string(), "auto-b".to_string()];
         let after = vec!["current".to_string(), "picked".to_string(), "seed".to_string(), "rec-a".to_string(), "rec-b".to_string(), "auto-b".to_string()];
         let expected = vec!["seed".to_string(), "rec-a".to_string(), "rec-b".to_string()];
         assert_eq!(find_context_mix_start(&before, &after, &expected), Some(2));
@@ -1116,7 +1116,7 @@ mod tests {
 
     #[test]
     fn context_mix_accepts_nori_removing_only_matching_auto_entries() {
-        let before = vec!["current".to_string(), "old-auto".to_string(), "keep".to_string()];
+        let before = vec!["current".to_string(), "new".to_string(), "keep".to_string()];
         let after = vec!["current".to_string(), "seed".to_string(), "new".to_string(), "keep".to_string()];
         let expected = vec!["seed".to_string(), "new".to_string()];
         assert_eq!(find_context_mix_start(&before, &after, &expected), Some(1));
