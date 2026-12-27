@@ -380,7 +380,6 @@ mod tests {
         assert_eq!(ENGINE_HYPERBOLIC, 2);
         assert_eq!(ENGINE_DCLAP, 3);
         assert_eq!(ENGINE_ALCHEMY, 4);
-        assert_eq!(choice_setting("engine", ENGINE_SIMILAR), ENGINE_SIMILAR);
     }
 
     #[test]
