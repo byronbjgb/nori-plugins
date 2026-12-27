@@ -778,14 +778,30 @@ impl MixTuning {
             return;
         }
 
-        // Append first: session::add resolves every ID before changing the queue. Only
-        // after that succeeds do we remove the previous queue, including its current song.
-        let old_queue_len = session::queue_length();
+        // Append first: session::add resolves every ID before changing the queue. Nori may
+        // drop matching AutoMix entries while adding, so derive the old-queue boundary from
+        // the actual appended suffix rather than from a length captured before the add.
         if let Err(error) = session::add(ids.clone(), false) {
             diagnostic_warn(&format!(
                 "Context AutoMix cancelled: Nori could not resolve the complete new mix ({:?}); existing queue was not changed.",
                 error.kind
             ));
+            notices::show(notices::Tone::Problem, "mix_add_failed", &[]);
+            return;
+        }
+
+        let new_queue_len = session::queue_length();
+        let old_queue_len = new_queue_len.saturating_sub(ids.len() as u32);
+        let appended = session::queue(old_queue_len, ids.len() as u32);
+        let suffix_matches = appended.len() == ids.len()
+            && appended.iter().map(|song| song.id.as_str()).eq(ids.iter().map(String::as_str));
+        if !suffix_matches {
+            diagnostic_warn("Context AutoMix cancelled: Nori's queue did not retain the requested mix as an intact suffix; refusing to remove the existing queue.");
+            // Best-effort cleanup of the songs appended by this action. The original queue
+            // is retained; any matching automatic entries Nori deduplicated remain Nori-managed.
+            for index in (old_queue_len..new_queue_len).rev() {
+                session::remove(index);
+            }
             notices::show(notices::Tone::Problem, "mix_add_failed", &[]);
             return;
         }
