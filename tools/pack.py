@@ -158,13 +158,13 @@ def main():
         subprocess.run(["cargo", "build", "-j4", "--release", "--target", "wasm32-wasip2", "-p", name], cwd=root, check=True, env=env)
         wasm = (root / "target/wasm32-wasip2/release" / f"{name.replace('-', '_')}.wasm").read_bytes()
         plugin_id, version, api, _bits, net, _category = manifest(wasm)
-        if name == "mix-tuning":
+        if name == "audiomuse-mix":
             missing = {"lan", "*.ts.net"} - set(net)
             if missing:
                 sys.exit(
-                    "Mix Tuning manifest is missing required network hosts: "
+                    "AudioMuse Mix manifest is missing required network hosts: "
                     + ", ".join(sorted(missing))
-                    + f"; encoded net={net!r}. Refusing to package an unusable plugin."
+                    + f"; encoded net={net!r}. Refusing to package an unusable AudioMuse plugin."
                 )
         out = dist / f"{name}-{version}.noriplugin"
         files = [("plugin.wasm", wasm)] + [(f"strings/{s.name}", s.read_bytes()) for s in sorted((root / name / "strings").glob("*.toml"))]
