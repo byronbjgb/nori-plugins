@@ -12,11 +12,13 @@ const PARTS: [(&str, &str); 4] = [
     ("keep_pitch", "autoMix.keepPitch"),
 ];
 const DEFAULT_API_URL: &str = "http://192.168.1.9:8007";
-const ENGINE_SIMILAR: u32 = 0;
-const ENGINE_LYRICS: u32 = 1;
-const ENGINE_HYPERBOLIC: u32 = 2;
-const ENGINE_DCLAP: u32 = 3;
-const ENGINE_ALCHEMY: u32 = 4;
+// Choice values from Nori are one-based (the original tempo row uses the same convention).
+const ENGINE_SIMILAR: u32 = 1;
+const ENGINE_LYRICS: u32 = 2;
+const ENGINE_HYPERBOLIC: u32 = 3;
+const ENGINE_DCLAP: u32 = 4;
+const ENGINE_ALCHEMY: u32 = 5;
+const MAX_TRACKS_PER_MIX: u32 = 20;
 
 #[derive(Default)]
 struct MixTuning;
@@ -309,6 +311,12 @@ impl Deciders for MixTuning {
         }
         let seed_id = seed.id.clone();
 
+        // Keep each AudioMuse recommendation batch bounded, even if Nori requests more.
+        let count = count.min(MAX_TRACKS_PER_MIX);
+        if count == 0 {
+            return None;
+        }
+
         let tracks = recommendations(&seed_id, count)?;
         let selected: Vec<String> = tracks.into_iter().take(count as usize).collect();
 
@@ -346,7 +354,7 @@ const MANIFEST: Manifest = Manifest {
         Row::choice(
             "engine",
             &["similar_song", "lyrics_by_song", "hyperbolic", "dclap", "song_alchemy"],
-            ENGINE_LYRICS,
+            ENGINE_SIMILAR,
         ),
         Row::level("alchemy_temp", 0.0, 10.0, 0.1, 1.0).hint("alchemy_hint"),
         Row::switch("eliminate_duplicates", true).hint("duplicates_hint"),
@@ -364,6 +372,22 @@ nori_plugin_sdk::plugin!(MixTuning, MANIFEST, lifecycle, deciders);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn engine_choices_follow_noris_one_based_choice_values() {
+        assert_eq!(ENGINE_SIMILAR, 1);
+        assert_eq!(ENGINE_LYRICS, 2);
+        assert_eq!(ENGINE_HYPERBOLIC, 3);
+        assert_eq!(ENGINE_DCLAP, 4);
+        assert_eq!(ENGINE_ALCHEMY, 5);
+    }
+
+    #[test]
+    fn mix_recommendations_are_capped_at_twenty_tracks() {
+        assert_eq!(100_u32.min(MAX_TRACKS_PER_MIX), 20);
+        assert_eq!(20_u32.min(MAX_TRACKS_PER_MIX), 20);
+        assert_eq!(8_u32.min(MAX_TRACKS_PER_MIX), 8);
+    }
 
     #[test]
     fn api_query_escapes_non_url_characters() {
