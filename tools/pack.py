@@ -157,7 +157,15 @@ def main():
         # One plugin per build, as its release builds it: several at once share their dependencies' features.
         subprocess.run(["cargo", "build", "-j4", "--release", "--target", "wasm32-wasip2", "-p", name], cwd=root, check=True, env=env)
         wasm = (root / "target/wasm32-wasip2/release" / f"{name.replace('-', '_')}.wasm").read_bytes()
-        plugin_id, version, api, *_ = manifest(wasm)
+        plugin_id, version, api, _bits, net, _category = manifest(wasm)
+        if name == "mix-tuning":
+            missing = {"lan", "*.ts.net"} - set(net)
+            if missing:
+                sys.exit(
+                    "Mix Tuning manifest is missing required network hosts: "
+                    + ", ".join(sorted(missing))
+                    + f"; encoded net={net!r}. Refusing to package an unusable plugin."
+                )
         out = dist / f"{name}-{version}.noriplugin"
         files = [("plugin.wasm", wasm)] + [(f"strings/{s.name}", s.read_bytes()) for s in sorted((root / name / "strings").glob("*.toml"))]
         files += [(extra, (root / name / extra).read_bytes()) for extra in ("icon.png", "README.md") if (root / name / extra).exists()]
