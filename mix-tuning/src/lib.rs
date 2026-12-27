@@ -95,6 +95,18 @@ fn switch_setting(row: &str, default: bool) -> bool {
     }
 }
 
+/// Nori 1.4.0-beta.2 exposes named settings as text through the plugin host.
+/// In particular, autoMix is returned as "OFF", "SMOOTH" or "DJ", not Choice.
+fn automix_enabled(value: Option<Value>) -> bool {
+    match value {
+        Some(Value::Choice(mode)) => mode > 0,
+        Some(Value::Text(mode)) => {
+            mode.eq_ignore_ascii_case("SMOOTH") || mode.eq_ignore_ascii_case("DJ")
+        }
+        _ => false,
+    }
+}
+
 fn diagnostics_enabled() -> bool {
     switch_setting("diagnostics", true)
 }
@@ -721,7 +733,7 @@ impl Deciders for MixTuning {
             diagnostic_info("AutoMix autofill skipped: AudioMuse integration switch is disabled.");
             return None;
         }
-        if !matches!(settings::effective("autoMix"), Some(Value::Choice(mode)) if mode > 0) {
+        if !automix_enabled(settings::effective("autoMix")) {
             diagnostic_info("AutoMix autofill skipped: Nori AutoMix is not enabled in the active settings.");
             return None;
         }
@@ -878,6 +890,23 @@ mod tests {
     #[test]
     fn manifest_includes_required_network_hosts() {
         assert_eq!(MANIFEST.net, &["lan", "*.ts.net"]);
+    }
+
+    #[test]
+    fn automix_guard_accepts_noris_named_text_values() {
+        assert!(!automix_enabled(Some(Value::Text("OFF".into()))));
+        assert!(automix_enabled(Some(Value::Text("SMOOTH".into()))));
+        assert!(automix_enabled(Some(Value::Text("DJ".into()))));
+        assert!(automix_enabled(Some(Value::Text("dj".into()))));
+        assert!(!automix_enabled(Some(Value::Text("ALBUMS".into()))));
+        assert!(!automix_enabled(None));
+    }
+
+    #[test]
+    fn automix_guard_keeps_choice_compatibility() {
+        assert!(!automix_enabled(Some(Value::Choice(0))));
+        assert!(automix_enabled(Some(Value::Choice(1))));
+        assert!(automix_enabled(Some(Value::Choice(2))));
     }
 
     #[test]
