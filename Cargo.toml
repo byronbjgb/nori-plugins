@@ -7,9 +7,8 @@ edition = "2021"
 license = "MIT"
 
 [workspace.dependencies]
-# nori's SDK (norifm/nori, crates/plugin-sdk), at the commit Cargo.lock names; `cargo update -p nori-plugin-sdk`
-# moves it to nori's newest.
-nori-plugin-sdk = { git = "https://github.com/norifm/nori" }
+# Pin the SDK to the exact Nori 1.4.0-beta.2 source used by the target client.
+nori-plugin-sdk = { git = "https://github.com/norifm/nori", rev = "bf38479ef4c033dc1ca6606721e4bad44c5b15c8" }
 
 [profile.release]
 opt-level = 3
