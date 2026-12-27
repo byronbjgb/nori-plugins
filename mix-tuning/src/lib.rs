@@ -287,7 +287,9 @@ impl Deciders for MixTuning {
         _nori: Vec<String>,
         count: u32,
     ) -> Option<Vec<String>> {
-        if !switch_setting("audiomuse_enabled", true) {
+        if !switch_setting("audiomuse_enabled", true)
+            || !matches!(settings::effective("autoMix"), Some(Value::Choice(mode)) if mode > 0)
+        {
             return None;
         }
 
