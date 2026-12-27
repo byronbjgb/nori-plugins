@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use nori_plugin_sdk::automix::{Analysis, Transition};
 use nori_plugin_sdk::http::{Method, Request};
 use nori_plugin_sdk::types::{Header, Song, Value};
-use nori_plugin_sdk::{rows, session, settings, Automix, Category, Deciders, Lifecycle, Manifest, Permission, Row, RowKind};
+use nori_plugin_sdk::{rows, session, settings, Automix, Category, Deciders, Glyph, Lifecycle, Manifest, Permission, Row, RowKind};
 
 const TEMPOS: [f64; 7] = [0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0];
 const PARTS: [(&str, &str); 4] = [
@@ -14,7 +14,6 @@ const PARTS: [(&str, &str); 4] = [
     ("filters", "autoMix.filters"),
     ("keep_pitch", "autoMix.keepPitch"),
 ];
-const DEFAULT_API_URL: &str = "http://192.168.1.9:8007";
 const ENGINE_SIMILAR: u32 = 0;
 const ENGINE_LYRICS: u32 = 1;
 const ENGINE_HYPERBOLIC: u32 = 2;
@@ -96,13 +95,25 @@ fn switch_setting(row: &str, default: bool) -> bool {
     }
 }
 
-fn api_base() -> String {
-    text_setting("api_url")
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_API_URL.to_string())
-        .trim()
-        .trim_end_matches('/')
-        .to_string()
+fn normalize_api_base(value: String) -> Option<String> {
+    let base = value.trim().trim_end_matches('/').to_string();
+    (base.starts_with("http://") || base.starts_with("https://")).then_some(base)
+}
+
+fn api_base_for(row: &str) -> Option<String> {
+    text_setting(row).and_then(normalize_api_base)
+}
+
+fn api_bases() -> Vec<String> {
+    let mut bases = Vec::new();
+    for row in ["api_url", "api_url_secondary"] {
+        if let Some(base) = api_base_for(row) {
+            if !bases.contains(&base) {
+                bases.push(base);
+            }
+        }
+    }
+    bases
 }
 
 fn auth_headers(json: bool) -> Vec<Header> {
@@ -144,20 +155,63 @@ fn server_parameter() -> Option<(&'static str, String)> {
         .map(|s| ("server", s.trim().to_string()))
 }
 
-fn fetch_json(method: Method, url: String, body: Option<Vec<u8>>) -> Option<serde_json::Value> {
-    let response = nori_plugin_sdk::http::fetch(&Request {
-        method,
-        url,
-        headers: auth_headers(body.is_some()),
-        body,
-        timeout_ms: Some(8_000),
-    })
-    .ok()?;
+fn fetch_json(method: Method, path: String, body: Option<Vec<u8>>) -> Option<serde_json::Value> {
+    for base in api_bases() {
+        let response = nori_plugin_sdk::http::fetch(&Request {
+            method,
+            url: format!("{base}{path}"),
+            headers: auth_headers(body.is_some()),
+            body: body.clone(),
+            timeout_ms: Some(8_000),
+        });
 
-    if !(200..300).contains(&response.status) {
-        return None;
+        let Ok(response) = response else {
+            continue;
+        };
+        if !(200..300).contains(&response.status) {
+            continue;
+        }
+        if let Ok(json) = serde_json::from_slice(&response.body) {
+            return Some(json);
+        }
     }
-    serde_json::from_slice(&response.body).ok()
+    None
+}
+
+fn set_connection_status(row: &str, words: &str, args: &[String]) {
+    rows::set_status(row, words, args);
+}
+
+fn test_connection(setting: &str, status_row: &str) {
+    let Some(base) = api_base_for(setting) else {
+        set_connection_status(status_row, "connection_not_configured", &[]);
+        return;
+    };
+
+    let result = nori_plugin_sdk::http::fetch(&Request {
+        method: Method::Get,
+        url: format!("{base}/api/health"),
+        headers: auth_headers(false),
+        body: None,
+        timeout_ms: Some(8_000),
+    });
+
+    match result {
+        Ok(response) if (200..300).contains(&response.status) => {
+            set_connection_status(status_row, "connection_ok", &[]);
+        }
+        Ok(response) if response.status == 401 || response.status == 403 => {
+            set_connection_status(status_row, "connection_unauthorized", &[]);
+        }
+        Ok(response) => {
+            set_connection_status(
+                status_row,
+                "connection_http_error",
+                &[response.status.to_string()],
+            );
+        }
+        Err(_) => set_connection_status(status_row, "connection_failed", &[]),
+    }
 }
 
 fn mix_limit(nori_count: u32, configured_count: f64) -> u32 {
@@ -175,7 +229,6 @@ fn recommendations(seed_id: &str, count: u32) -> Option<Vec<String>> {
     }
 
     let engine = choice_setting("engine", ENGINE_SIMILAR);
-    let base = api_base();
     let server = server_parameter();
 
     let response = match engine {
@@ -193,7 +246,7 @@ fn recommendations(seed_id: &str, count: u32) -> Option<Vec<String>> {
                 query.push('=');
                 query.push_str(&query_escape(&value));
             }
-            fetch_json(Method::Get, format!("{base}/api/similar_tracks?{query}"), None)?
+            fetch_json(Method::Get, format!("/api/similar_tracks?{query}"), None)?
         }
         ENGINE_LYRICS => {
             let mut payload = serde_json::json!({
@@ -205,7 +258,7 @@ fn recommendations(seed_id: &str, count: u32) -> Option<Vec<String>> {
             }
             fetch_json(
                 Method::Post,
-                format!("{base}/api/sem_grove/search"),
+                "/api/sem_grove/search".to_string(),
                 Some(serde_json::to_vec(&payload).ok()?),
             )?
         }
@@ -216,7 +269,7 @@ fn recommendations(seed_id: &str, count: u32) -> Option<Vec<String>> {
             }
             fetch_json(
                 Method::Post,
-                format!("{base}/api/hyperbolic/similar"),
+                "/api/hyperbolic/similar".to_string(),
                 Some(serde_json::to_vec(&payload).ok()?),
             )?
         }
@@ -231,7 +284,7 @@ fn recommendations(seed_id: &str, count: u32) -> Option<Vec<String>> {
             }
             fetch_json(
                 Method::Post,
-                format!("{base}/api/clap/search_by_song"),
+                "/api/clap/search_by_song".to_string(),
                 Some(serde_json::to_vec(&payload).ok()?),
             )?
         }
@@ -246,7 +299,7 @@ fn recommendations(seed_id: &str, count: u32) -> Option<Vec<String>> {
             }
             fetch_json(
                 Method::Post,
-                format!("{base}/api/alchemy"),
+                "/api/alchemy".to_string(),
                 Some(serde_json::to_vec(&payload).ok()?),
             )?
         }
@@ -383,7 +436,7 @@ fn smart_fade_recommendations(
 
     let response = fetch_json(
         Method::Post,
-        format!("{}/api/recording_search/smart_fade", api_base()),
+        "/api/recording_search/smart_fade".to_string(),
         Some(serde_json::to_vec(&payload).ok()?),
     )?;
 
@@ -404,6 +457,14 @@ impl Lifecycle for MixTuning {
 
     fn changed(&mut self, row: String, value: Value) {
         follow(&row, &value);
+    }
+
+    fn action(&mut self, id: String) {
+        match id.as_str() {
+            "test_primary" => test_connection("api_url", "primary_status"),
+            "test_secondary" => test_connection("api_url_secondary", "secondary_status"),
+            _ => {}
+        }
     }
 }
 
@@ -526,7 +587,13 @@ const MANIFEST: Manifest = Manifest {
         Row::switch("eliminate_duplicates", true).hint("duplicates_hint"),
         Row::switch("radius_similarity", true).hint("radius_hint"),
         Row::switch("smart_fade", false).hint("smart_fade_hint"),
+        Row::new("api_section", RowKind::Section),
         Row::new("api_url", RowKind::Text).hint("api_url_hint"),
+        Row::new("test_primary", RowKind::Action).glyph(Glyph::Globe),
+        Row::new("primary_status", RowKind::Status),
+        Row::new("api_url_secondary", RowKind::Text).hint("api_url_secondary_hint"),
+        Row::new("test_secondary", RowKind::Action).glyph(Glyph::Globe),
+        Row::new("secondary_status", RowKind::Status),
         Row::new("api_token", RowKind::Secret).hint("api_token_hint"),
         Row::new("server", RowKind::Text).hint("server_hint"),
     ],
@@ -558,6 +625,16 @@ mod tests {
         assert_eq!(mix_limit(100, 150.0), 100);
         assert_eq!(mix_limit(8, 20.0), 8);
         assert_eq!(mix_limit(100, f64::NAN), 20);
+    }
+
+    #[test]
+    fn api_url_normalization_requires_http_scheme_and_removes_trailing_slashes() {
+        assert_eq!(
+            normalize_api_base(" http://192.168.1.9:8007/// ".to_string()),
+            Some("http://192.168.1.9:8007".to_string())
+        );
+        assert_eq!(normalize_api_base("100.64.0.2:8007".to_string()), None);
+        assert_eq!(normalize_api_base("".to_string()), None);
     }
 
     #[test]
