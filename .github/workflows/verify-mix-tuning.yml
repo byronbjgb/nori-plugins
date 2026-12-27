@@ -32,8 +32,6 @@ jobs:
         run: cargo test -p mix-tuning --locked
 
       - name: Build and package Nori plugin
-        env:
-          NORI_DEBUG_MANIFEST: "1"
         run: python3 tools/pack.py mix-tuning
 
       - name: Upload installable plugin
