@@ -34,6 +34,9 @@ jobs:
       - name: Build and package both plugins
         run: python3 tools/pack.py mix-tuning audiomuse-mix
 
+      - name: Check workspace and plugin metadata
+        run: python3 tools/check.py
+
       - name: Upload Mix Tuning plugin
         uses: actions/upload-artifact@v4
         with:
