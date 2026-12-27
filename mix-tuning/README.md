@@ -1,10 +1,31 @@
-# AutoMix tuning
+# AutoMix tuning + AudioMuse-AI
 
-AutoMix tuning sets AutoMix's limits in place of what its Smooth and DJ styles set. You choose how long a
-mix can run, how far it may change a song's tempo, and which parts of a mix it uses. It applies only
-while AutoMix is on.
+This fork keeps the original AutoMix tuning controls and adds AudioMuse-AI as the source for Nori's automatic queue refill.
+
+## AudioMuse-AI selection
+
+Choose one of the five AudioMuse-AI engines:
+
+- **Similar Song** — GET /api/similar_tracks.
+- **Lyrics by song** — POST /api/sem_grove/search; requires the SemGrove index.
+- **Hyperbolic Similarity** — POST /api/hyperbolic/similar; requires the hyperbolic projection.
+- **DCLAP** — POST /api/clap/search_by_song; requires CLAP and the DCLAP index.
+- **Song Alchemy** — POST /api/alchemy; uses the current song as its only ADD item and the configured temperature.
+
+Lyrics by song is the default engine. The API URL defaults to http://192.168.1.9:8007. Configure an API token if AudioMuse-AI authentication is enabled. The optional server name is for AudioMuse-AI multi-server installations.
+
+Eliminate duplicates applies to Similar Song and DCLAP. Radius similarity applies only to Similar Song. Song Alchemy temperature ranges from 0 to 10 and defaults to 1.
+
+## Queue behavior
+
+When Nori asks the plugin to refill the queue, it uses the last queued song as AudioMuse-AI's seed. The plugin removes seed entries, duplicate IDs and IDs already in Nori's queue. If AudioMuse-AI is disabled, unreachable, rejects the request, or returns no usable tracks, the plugin returns no replacement and Nori keeps its own AutoMix refill.
+
+AudioMuse-AI returns Navidrome/Subsonic song IDs. This integration therefore expects the active Nori music profile to refer to the same Navidrome library configured in AudioMuse-AI. Nori validates the returned IDs before using them; an incompatible ID is rejected and Nori retains its own result.
+
+## Original AutoMix tuning
 
 - At 0, **Longest transition** keeps the style's own length: 12 s for Smooth and 40 s for DJ.
-- **The style's** tempo change is 6 % for Smooth and 10 % for DJ.
+- The style's tempo change is 6 % for Smooth and 10 % for DJ.
+- Beat matching, bass swap, filters and pitch preservation remain controlled as before.
 
-Your saved settings stay as they are. Turn the plugin off, and AutoMix uses its style's values again.
+Saved settings stay as they are. Turn the plugin off, and AutoMix uses its style's values again.
