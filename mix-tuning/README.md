@@ -1,22 +1,34 @@
 # AutoMix tuning + AudioMuse-AI
 
-This fork keeps the original AutoMix tuning controls and adds AudioMuse-AI as the source for Nori's automatic queue refill.
+This fork keeps Nori's original AutoMix tuning controls and adds AudioMuse-AI as an independent recommendation source for Nori's automatic queue refill. It calls the AudioMuse-AI service directly; it does not depend on the AudioMuse Navidrome plugin. Both integrations can remain enabled and use different engines.
 
-## AudioMuse-AI selection
+## Recommendation engines
 
-Mix Tuning uses **DCLAP only** through `POST /api/clap/search_by_song`. The engine selector has been removed because this plugin build is fixed to DCLAP. The API URL defaults to http://192.168.1.9:8007. Configure an API token if AudioMuse-AI authentication is enabled. The optional server name is for AudioMuse-AI multi-server installations.
+Choose any of the five AudioMuse-AI engines:
 
-The **Eliminate duplicates** option is passed to DCLAP. Each AutoMix refill is capped at 20 recommendations.
+- **Similar Song** — `GET /api/similar_tracks`.
+- **Lyrics by song** — `POST /api/sem_grove/search`; requires the SemGrove index.
+- **Hyperbolic Similarity** — `POST /api/hyperbolic/similar`; requires its projection/index.
+- **DCLAP** — `POST /api/clap/search_by_song`; requires the DCLAP index.
+- **Song Alchemy** — `POST /api/alchemy`; uses the current song as its ADD item and the configured temperature.
 
-### Optional Smart Fade
+Similar Song is the default engine. Nori stores Choice values as zero-based option indexes. The API URL defaults to `http://192.168.1.9:8007`. Configure an API token if AudioMuse-AI authentication is enabled. The optional server name is for AudioMuse-AI multi-server installations.
 
-When enabled, the plugin sends the seed plus the DCLAP recommendations to `POST /api/recording_search/smart_fade`. AudioMuse-AI can reorder the recommendations so adjacent songs flow more naturally and returns fade-in/fade-out cue positions. This requires AudioMuse-AI's Search by Recording / neural-fingerprint index to be enabled and available.
+## Recommendations per Mix
 
-The plugin applies those cue positions through Nori's AutoMix transition-planning extension point while retaining Nori's native transition duration and renderer. It does **not** reproduce AudioMuse-AI's full seven transition types or its custom gain/EQ/tempo curves; Nori's plugin API does not expose those audio curves. If Smart Fade is unavailable or returns an unusable response, the plugin keeps the DCLAP order and Nori's native transition plan.
+**Songs per Mix** controls the maximum number of recommendations requested from AudioMuse-AI for each AutoMix refill. It defaults to **20** and can be configured from **1 to 100**. The plugin also respects a smaller count requested by Nori.
+
+Eliminate duplicates applies to Similar Song and DCLAP. Radius similarity applies only to Similar Song. Song Alchemy temperature ranges from 0 to 10 and defaults to 1.
+
+## Optional Smart Fade
+
+When enabled, the plugin sends the seed plus the selected engine's recommendations to `POST /api/recording_search/smart_fade`. AudioMuse-AI can reorder the recommendations so adjacent songs flow more naturally and returns fade-in/fade-out cue positions. This requires AudioMuse-AI's Search by Recording / neural-fingerprint index to be enabled and available.
+
+The plugin applies those cue positions through Nori's AutoMix transition-planning extension point while retaining Nori's native transition duration and renderer. It does **not** reproduce AudioMuse-AI's full seven transition types or its custom gain/EQ/tempo curves; Nori's plugin API does not expose those audio curves. If Smart Fade is unavailable or returns an unusable response, the plugin keeps the selected engine's original order and Nori's native transition plan.
 
 ## Queue behavior
 
-When Nori asks the plugin to refill the queue, it replaces Nori's picks only while AutoMix is enabled and the AudioMuse-AI option is on. Each refill request is capped at 20 recommended songs. It uses the last queued song as AudioMuse-AI's seed, only runs on an active Subsonic profile with shuffle off, removes seed entries and duplicate IDs, and lets Nori validate recommendations against the full queue and library. The installer requests Nori's PlaybackRead permission to identify the active profile. If AudioMuse-AI is disabled, unreachable, rejects the request, or returns no usable tracks, the plugin returns no replacement and Nori keeps its own AutoMix refill.
+When Nori asks the plugin to refill the queue, it replaces Nori's picks only while AutoMix is enabled and the AudioMuse-AI option is on. It uses the last queued song as AudioMuse-AI's seed, only runs on an active Subsonic profile with shuffle off, removes seed entries and duplicate IDs, and lets Nori validate recommendations against the full queue and library. The installer requests Nori's PlaybackRead permission to identify the active profile. If AudioMuse-AI is disabled, unreachable, rejects the request, or returns no usable tracks, the plugin returns no replacement and Nori keeps its own AutoMix refill.
 
 AudioMuse-AI returns Navidrome/Subsonic song IDs. This integration therefore expects the active Nori music profile to refer to the same Navidrome library configured in AudioMuse-AI. Nori validates the returned IDs before using them; an incompatible ID is rejected and Nori retains its own result.
 

@@ -15,7 +15,13 @@ const PARTS: [(&str, &str); 4] = [
     ("keep_pitch", "autoMix.keepPitch"),
 ];
 const DEFAULT_API_URL: &str = "http://192.168.1.9:8007";
-const MAX_TRACKS_PER_MIX: u32 = 20;
+const ENGINE_SIMILAR: u32 = 0;
+const ENGINE_LYRICS: u32 = 1;
+const ENGINE_HYPERBOLIC: u32 = 2;
+const ENGINE_DCLAP: u32 = 3;
+const ENGINE_ALCHEMY: u32 = 4;
+const DEFAULT_TRACKS_PER_MIX: u32 = 20;
+const MAX_TRACKS_PER_MIX: u32 = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SmartFadeCue {
@@ -66,6 +72,20 @@ fn text_setting(row: &str) -> Option<String> {
     match rows::get(row) {
         Some(Value::Text(value)) => Some(value),
         _ => None,
+    }
+}
+
+fn choice_setting(row: &str, default: u32) -> u32 {
+    match rows::get(row) {
+        Some(Value::Choice(value)) => value,
+        _ => default,
+    }
+}
+
+fn level_setting(row: &str, default: f64) -> f64 {
+    match rows::get(row) {
+        Some(Value::Level(value)) if value.is_finite() => value,
+        _ => default,
     }
 }
 
@@ -140,25 +160,98 @@ fn fetch_json(method: Method, url: String, body: Option<Vec<u8>>) -> Option<serd
     serde_json::from_slice(&response.body).ok()
 }
 
+fn mix_limit(nori_count: u32, configured_count: f64) -> u32 {
+    let configured = if configured_count.is_finite() {
+        configured_count.round() as u32
+    } else {
+        DEFAULT_TRACKS_PER_MIX
+    };
+    nori_count.min(configured.clamp(1, MAX_TRACKS_PER_MIX))
+}
+
 fn recommendations(seed_id: &str, count: u32) -> Option<Vec<String>> {
     if seed_id.is_empty() || count == 0 {
         return None;
     }
 
-    let mut payload = serde_json::json!({
-        "item_id": seed_id,
-        "limit": count,
-        "eliminate_duplicates": switch_setting("eliminate_duplicates", true),
-    });
-    if let Some((key, value)) = server_parameter() {
-        payload[key] = serde_json::Value::String(value);
-    }
+    let engine = choice_setting("engine", ENGINE_SIMILAR);
+    let base = api_base();
+    let server = server_parameter();
 
-    let response = fetch_json(
-        Method::Post,
-        format!("{}/api/clap/search_by_song", api_base()),
-        Some(serde_json::to_vec(&payload).ok()?),
-    )?;
+    let response = match engine {
+        ENGINE_SIMILAR => {
+            let mut query = format!(
+                "item_id={}&n={}&eliminate_duplicates={}&radius_similarity={}",
+                query_escape(seed_id),
+                count,
+                switch_setting("eliminate_duplicates", true),
+                switch_setting("radius_similarity", true),
+            );
+            if let Some((key, value)) = server {
+                query.push('&');
+                query.push_str(key);
+                query.push('=');
+                query.push_str(&query_escape(&value));
+            }
+            fetch_json(Method::Get, format!("{base}/api/similar_tracks?{query}"), None)?
+        }
+        ENGINE_LYRICS => {
+            let mut payload = serde_json::json!({
+                "item_id": seed_id,
+                "limit": count.saturating_add(1),
+            });
+            if let Some((key, value)) = server {
+                payload[key] = serde_json::Value::String(value);
+            }
+            fetch_json(
+                Method::Post,
+                format!("{base}/api/sem_grove/search"),
+                Some(serde_json::to_vec(&payload).ok()?),
+            )?
+        }
+        ENGINE_HYPERBOLIC => {
+            let mut payload = serde_json::json!({"item_id": seed_id, "limit": count});
+            if let Some((key, value)) = server {
+                payload[key] = serde_json::Value::String(value);
+            }
+            fetch_json(
+                Method::Post,
+                format!("{base}/api/hyperbolic/similar"),
+                Some(serde_json::to_vec(&payload).ok()?),
+            )?
+        }
+        ENGINE_DCLAP => {
+            let mut payload = serde_json::json!({
+                "item_id": seed_id,
+                "limit": count,
+                "eliminate_duplicates": switch_setting("eliminate_duplicates", true),
+            });
+            if let Some((key, value)) = server {
+                payload[key] = serde_json::Value::String(value);
+            }
+            fetch_json(
+                Method::Post,
+                format!("{base}/api/clap/search_by_song"),
+                Some(serde_json::to_vec(&payload).ok()?),
+            )?
+        }
+        ENGINE_ALCHEMY => {
+            let mut payload = serde_json::json!({
+                "items": [{"id": seed_id, "op": "ADD"}],
+                "n": count,
+                "temperature": level_setting("alchemy_temp", 1.0).clamp(0.0, 10.0),
+            });
+            if let Some((key, value)) = server {
+                payload[key] = serde_json::Value::String(value);
+            }
+            fetch_json(
+                Method::Post,
+                format!("{base}/api/alchemy"),
+                Some(serde_json::to_vec(&payload).ok()?),
+            )?
+        }
+        _ => return None,
+    };
 
     extract_track_ids(response, count, seed_id)
 }
@@ -239,7 +332,7 @@ fn parse_smart_fade_order(
         return None;
     }
 
-    // The seed must remain first. Any DCLAP result omitted by Smart Fade is retained
+    // The seed must remain first. Any selected-engine result omitted by Smart Fade is retained
     // at the end rather than silently discarded.
     let mut full_order = vec![seed_id.to_string()];
     for id in returned {
@@ -368,7 +461,8 @@ impl Deciders for MixTuning {
         let seed_id = seed.id.clone();
 
         // Keep each AudioMuse recommendation batch bounded, even if Nori requests more.
-        let count = count.min(MAX_TRACKS_PER_MIX);
+        let configured_count = level_setting("tracks_per_mix", DEFAULT_TRACKS_PER_MIX as f64);
+        let count = mix_limit(count, configured_count);
         if count == 0 {
             return None;
         }
@@ -381,7 +475,7 @@ impl Deciders for MixTuning {
                     ordered
                 }
                 // Smart Fade needs AudioMuse's neural-fingerprint index. If it is
-                // unavailable, retain the valid DCLAP recommendations unchanged.
+                // unavailable, retain the valid AudioMuse recommendations unchanged.
                 None => tracks,
             }
         } else {
@@ -420,7 +514,17 @@ const MANIFEST: Manifest = Manifest {
         Row::switch("keep_pitch", true),
         Row::new("audio_section", RowKind::Section),
         Row::switch("audiomuse_enabled", true),
+        Row::choice(
+            "engine",
+            &["similar_song", "lyrics_by_song", "hyperbolic", "dclap", "song_alchemy"],
+            ENGINE_SIMILAR,
+        ),
+        Row::level("tracks_per_mix", 1.0, 100.0, 1.0, DEFAULT_TRACKS_PER_MIX as f64)
+            .unit("tracks")
+            .hint("tracks_per_mix_hint"),
+        Row::level("alchemy_temp", 0.0, 10.0, 0.1, 1.0).hint("alchemy_hint"),
         Row::switch("eliminate_duplicates", true).hint("duplicates_hint"),
+        Row::switch("radius_similarity", true).hint("radius_hint"),
         Row::switch("smart_fade", false).hint("smart_fade_hint"),
         Row::new("api_url", RowKind::Text).hint("api_url_hint"),
         Row::new("api_token", RowKind::Secret).hint("api_token_hint"),
@@ -437,10 +541,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mix_recommendations_are_capped_at_twenty_tracks() {
-        assert_eq!(100_u32.min(MAX_TRACKS_PER_MIX), 20);
-        assert_eq!(20_u32.min(MAX_TRACKS_PER_MIX), 20);
-        assert_eq!(8_u32.min(MAX_TRACKS_PER_MIX), 8);
+    fn engine_choices_follow_noris_zero_based_choice_indexes() {
+        assert_eq!(ENGINE_SIMILAR, 0);
+        assert_eq!(ENGINE_LYRICS, 1);
+        assert_eq!(ENGINE_HYPERBOLIC, 2);
+        assert_eq!(ENGINE_DCLAP, 3);
+        assert_eq!(ENGINE_ALCHEMY, 4);
+    }
+
+    #[test]
+    fn configured_mix_limit_defaults_to_twenty_and_is_bounded() {
+        assert_eq!(mix_limit(100, 20.0), 20);
+        assert_eq!(mix_limit(100, 1.0), 1);
+        assert_eq!(mix_limit(100, 45.0), 45);
+        assert_eq!(mix_limit(100, 0.0), 1);
+        assert_eq!(mix_limit(100, 150.0), 100);
+        assert_eq!(mix_limit(8, 20.0), 8);
+        assert_eq!(mix_limit(100, f64::NAN), 20);
     }
 
     #[test]
