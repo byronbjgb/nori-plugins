@@ -12,15 +12,21 @@ Choose any of the five AudioMuse-AI engines:
 - **DCLAP** — `POST /api/clap/search_by_song`; requires the DCLAP index.
 - **Song Alchemy** — `POST /api/alchemy`; uses the current song as its ADD item and the configured temperature.
 
-Similar Song is the default engine. Nori stores Choice values as zero-based option indexes. Configure a **Primary server address** in the plugin settings; there is no built-in server address. An optional **Secondary server address** can be used as a fallback (for example, a Tailscale MagicDNS hostname ending in `.ts.net` when away from home). Nori’s current narrow LAN permission does not classify raw Tailscale `100.x` addresses as private, so direct Tailscale IPs are not reachable without granting the plugin broader any-host access; this plugin does not request that broad permission. The same optional Bearer API token is sent to both addresses. Each address has its own **Test connection** action and live status line, which checks `GET /api/active_tasks`. The optional server name is for AudioMuse-AI multi-server installations.
+Similar Song is the default engine. Nori stores Choice values as zero-based option indexes. Configure a **Primary server address** in the plugin settings; there is no built-in server address. An optional **Secondary server address** can be used as a fallback (for example, a Tailscale MagicDNS hostname ending in `.ts.net` when away from home). Nori’s current narrow LAN permission does not classify raw Tailscale `100.x` addresses as private, so direct Tailscale IPs are not reachable without granting the plugin broader any-host access; this plugin does not request that broad permission. The same optional Bearer API token is sent to both addresses. Each address has its own **Test connection** action and live status line, which checks `GET /api/active_tasks`. This verifies network access, HTTP and authentication; it does not prove that a recommendation engine's index is available. Use **Test selected recommendation engine** while a Navidrome/Subsonic song is playing to make a real one-track request through the chosen engine. The optional server name is for AudioMuse-AI multi-server installations.
+
+**Detailed diagnostic logging** is enabled by default. It records connection attempts, transport error kinds/details, HTTP status codes, JSON parsing failures, engine selection, AutoMix autofill invocation/skip reasons, failover and fallback decisions, and requested/returned recommendation counts in Nori's plugin log. API tokens and song IDs are never written to the log. Turn this option off to suppress diagnostic entries.
 
 For AutoMix recommendations and Smart Fade, the plugin tries the primary address first. If the request cannot be completed successfully (network error, non-2xx response or invalid JSON), it retries the secondary address. If neither address is configured or both fail, Nori retains its native AutoMix refill.
 
 ## Recommendations per Mix
 
-**Songs per Mix** controls the maximum number of recommendations requested from AudioMuse-AI for each AutoMix refill. It defaults to **20** and can be configured from **1 to 100**. The plugin also respects a smaller count requested by Nori.
+**Maximum songs per AutoMix refill** controls the upper limit of recommendations requested from AudioMuse-AI. It defaults to **20** and can be configured from **1 to 100**. It is not a guarantee of exactly 20: Nori's requested count may be lower, and an engine may return fewer usable tracks.
 
 Eliminate duplicates applies to Similar Song and DCLAP. Radius similarity applies only to Similar Song. Song Alchemy temperature ranges from 0 to 10 and defaults to 1.
+
+## Diagnostics
+
+Use the connection tests to verify each configured server. Then start a Navidrome/Subsonic song and run the selected-engine test. If the test passes but AutoMix still uses Nori's native picks, inspect the plugin log for the `AutoMix autofill invoked` entry and its subsequent skip/fallback reason. If that entry is absent, Nori did not call this plugin's autofill decider for that refill. If it is present, the log identifies the active profile, shuffle/AutoMix gates, requested count, selected engine, HTTP response and number of usable IDs.
 
 ## Optional Smart Fade
 
