@@ -87,7 +87,6 @@ def manifest(wasm):
     plugin_id, version = text(), text()
     api, bits = int.from_bytes(take(4), "little"), int.from_bytes(take(4), "little")
     take(1)  # the stage
-    take(1)  # the stage
     net, _signin, _overrides = texts(), texts(), texts()
     for _ in range(u16()):  # rows: id, kind, options, four numbers, hint, unit, decimals, url
         text(), take(1), texts(), take(32), text(), text(), take(1), text()
