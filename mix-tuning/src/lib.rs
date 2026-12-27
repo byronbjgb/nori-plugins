@@ -781,7 +781,7 @@ impl MixTuning {
         // Append first: session::add resolves every ID before changing the queue. Nori may
         // drop matching AutoMix entries while adding, so derive the old-queue boundary from
         // the actual appended suffix rather than from a length captured before the add.
-        if let Err(error) = session::add(ids.clone(), false) {
+        if let Err(error) = session::add(&ids, false) {
             diagnostic_warn(&format!(
                 "Context AutoMix cancelled: Nori could not resolve the complete new mix ({:?}); existing queue was not changed.",
                 error.kind
