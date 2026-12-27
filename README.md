@@ -10,7 +10,7 @@ developer docs.
 | Plugin | What it adds | Extension points |
 |---|---|---|
 | `discord-presence` | Shows the song you're playing on your Discord profile, from the desktop app | `hooks`, `lifecycle` |
-| `mix-tuning` | AutoMix's longest mix, tempo change and parts, past what its style sets | `lifecycle` (overrides) |
+| `mix-tuning` | AutoMix tuning plus AudioMuse-AI queue selection | `lifecycle` (overrides), `deciders` |
 | `moving-covers` | An album's moving cover from Apple Music, in the player | `slots` |
 | `ratings` | Rate songs and albums on a Subsonic server from their menu | `slots` |
 | `sony` | Battery, noise control and settings for Sony headphones | `device-control`, `hooks`, `lifecycle` |
