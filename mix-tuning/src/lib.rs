@@ -229,6 +229,10 @@ fn recommendations(seed_id: &str, count: u32) -> Option<Vec<String>> {
         _ => return None,
     };
 
+    extract_track_ids(response, count)
+}
+
+fn extract_track_ids(response: serde_json::Value, count: u32) -> Option<Vec<String>> {
     let tracks = response
         .as_array()
         .or_else(|| response.get("results").and_then(serde_json::Value::as_array))?;
@@ -375,6 +379,22 @@ mod tests {
     fn api_query_escapes_non_url_characters() {
         assert_eq!(query_escape("track 1/2"), "track%201%2F2");
         assert_eq!(query_escape("abc-_.~"), "abc-_.~");
+    }
+
+    #[test]
+    fn response_parser_skips_seed_and_duplicate_tracks() {
+        let response = serde_json::json!({
+            "results": [
+                {"item_id": "seed", "is_seed": true},
+                {"item_id": "track-a"},
+                {"item_id": "track-a"},
+                {"item_id": "track-b"}
+            ]
+        });
+        assert_eq!(
+            extract_track_ids(response, 2),
+            Some(vec!["track-a".to_string(), "track-b".to_string()])
+        );
     }
 
     #[test]
