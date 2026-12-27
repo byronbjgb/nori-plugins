@@ -4,7 +4,7 @@ This fork keeps the original AutoMix tuning controls and adds AudioMuse-AI as th
 
 ## AudioMuse-AI selection
 
-Mix Tuning uses **DCLAP only** through `POST /api/clap/search_by_song`. The engine selector has been removed because the plugin is intended to use the method selected for this integration. The API URL defaults to http://192.168.1.9:8007. Configure an API token if AudioMuse-AI authentication is enabled. The optional server name is for AudioMuse-AI multi-server installations.
+Mix Tuning uses **DCLAP only** through `POST /api/clap/search_by_song`. The engine selector has been removed because this plugin build is fixed to DCLAP. The API URL defaults to http://192.168.1.9:8007. Configure an API token if AudioMuse-AI authentication is enabled. The optional server name is for AudioMuse-AI multi-server installations.
 
 The **Eliminate duplicates** option is passed to DCLAP. Each AutoMix refill is capped at 20 recommendations.
 
