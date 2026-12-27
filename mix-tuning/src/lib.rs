@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use nori_plugin_sdk::automix::{Analysis, Transition};
 use nori_plugin_sdk::http::{Method, Request};
-use nori_plugin_sdk::types::{Header, Song, Value};
-use nori_plugin_sdk::{log, rows, session, settings, Automix, Category, Deciders, Glyph, Lifecycle, Manifest, Permission, Row, RowKind};
+use nori_plugin_sdk::types::{Header, Item, Song, Value};
+use nori_plugin_sdk::{log, notices, rows, session, settings, Automix, Category, Deciders, Glyph, ItemKind, Lifecycle, Manifest, MenuAction, Permission, Row, RowKind, Slots};
 
 const TEMPOS: [f64; 7] = [0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0];
 const PARTS: [(&str, &str); 4] = [
@@ -21,6 +21,7 @@ const ENGINE_DCLAP: u32 = 3;
 const ENGINE_ALCHEMY: u32 = 4;
 const DEFAULT_TRACKS_PER_MIX: u32 = 20;
 const MAX_TRACKS_PER_MIX: u32 = 100;
+const MENU_CREATE_AUTOMIX: &str = "create_automix";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SmartFadeCue {
@@ -395,6 +396,19 @@ fn test_selected_engine() {
     }
 }
 
+fn configured_mix_size(configured_count: f64) -> u32 {
+    let configured = if configured_count.is_finite() {
+        configured_count.round() as u32
+    } else {
+        DEFAULT_TRACKS_PER_MIX
+    };
+    configured.clamp(1, MAX_TRACKS_PER_MIX)
+}
+
+fn mix_recommendation_count(total_songs: u32) -> u32 {
+    total_songs.saturating_sub(1)
+}
+
 fn mix_limit(nori_count: u32, configured_count: f64) -> u32 {
     let configured = if configured_count.is_finite() {
         configured_count.round() as u32
@@ -692,6 +706,129 @@ impl Lifecycle for MixTuning {
     }
 }
 
+impl MixTuning {
+    /// Builds a complete mix from the song selected in Nori's context menu.
+    /// Recommendations are resolved and appended before the existing queue is touched,
+    /// so a failed AudioMuse request or an invalid ID leaves the current queue intact.
+    fn create_context_mix(&mut self, seed: Song) {
+        self.smart_fade_cues.clear();
+
+        if !switch_setting("audiomuse_enabled", true) {
+            diagnostic_info("Context AutoMix skipped: AudioMuse integration is disabled.");
+            notices::show(notices::Tone::Problem, "mix_audiomuse_disabled", &[]);
+            return;
+        }
+
+        let Some(profile) = session::current_profile() else {
+            diagnostic_warn("Context AutoMix skipped: no active music profile.");
+            notices::show(notices::Tone::Problem, "mix_profile_required", &[]);
+            return;
+        };
+        if profile.kind != "subsonic" || seed.external {
+            diagnostic_warn(&format!(
+                "Context AutoMix skipped: requires a native Subsonic song/profile; profile_kind={} external_song={}.",
+                profile.kind, seed.external
+            ));
+            notices::show(notices::Tone::Problem, "mix_subsonic_required", &[]);
+            return;
+        }
+
+        let total_limit = configured_mix_size(level_setting(
+            "tracks_per_mix",
+            DEFAULT_TRACKS_PER_MIX as f64,
+        ));
+        let requested_recommendations = mix_recommendation_count(total_limit);
+        diagnostic_info(&format!(
+            "Context AutoMix started: engine={} ({}) total_limit={} requested_recommendations={}",
+            choice_setting("engine", ENGINE_SIMILAR),
+            engine_name(choice_setting("engine", ENGINE_SIMILAR)),
+            total_limit,
+            requested_recommendations
+        ));
+
+        let mut tracks = if requested_recommendations == 0 {
+            Vec::new()
+        } else {
+            let Some(tracks) = recommendations(&seed.id, requested_recommendations) else {
+                diagnostic_warn("Context AutoMix cancelled: AudioMuse returned no usable recommendations; existing queue was not changed.");
+                notices::show(notices::Tone::Problem, "mix_no_recommendations", &[]);
+                return;
+            };
+            tracks
+        };
+
+        if switch_setting("smart_fade", false) && !tracks.is_empty() {
+            diagnostic_info("Context AutoMix: applying optional AudioMuse Smart Fade ordering.");
+            match smart_fade_recommendations(&seed.id, &tracks) {
+                Some((ordered, cues)) => {
+                    self.smart_fade_cues = cues;
+                    tracks = ordered;
+                }
+                None => diagnostic_warn(
+                    "Context AutoMix: Smart Fade unavailable; retaining selected-engine recommendation order and Nori transition plan.",
+                ),
+            }
+        }
+
+        let mut ids = Vec::with_capacity(1 + tracks.len());
+        ids.push(seed.id.clone());
+        ids.extend(tracks.into_iter().take(requested_recommendations as usize));
+        if ids.is_empty() {
+            notices::show(notices::Tone::Problem, "mix_no_recommendations", &[]);
+            return;
+        }
+
+        // Append first: session::add resolves every ID before changing the queue. Only
+        // after that succeeds do we remove the previous queue, including its current song.
+        let old_queue_len = session::queue_length();
+        if let Err(error) = session::add(ids.clone(), false) {
+            diagnostic_warn(&format!(
+                "Context AutoMix cancelled: Nori could not resolve the complete new mix ({:?}); existing queue was not changed.",
+                error.kind
+            ));
+            notices::show(notices::Tone::Problem, "mix_add_failed", &[]);
+            return;
+        }
+
+        // An ordered AudioMuse mix must not be shuffled. Remove old entries from the end
+        // toward the beginning so the appended mix remains intact at the front.
+        session::set_shuffle(false);
+        for index in (0..old_queue_len).rev() {
+            session::remove(index);
+        }
+        session::play_at(0);
+
+        diagnostic_info(&format!(
+            "Context AutoMix completed: total_tracks={} recommendations={} replaced_queue_tracks={}",
+            ids.len(),
+            ids.len().saturating_sub(1),
+            old_queue_len
+        ));
+        notices::show(
+            notices::Tone::Info,
+            "mix_created",
+            &[ids.len().to_string()],
+        );
+    }
+}
+
+impl Slots for MixTuning {
+    fn menu(&mut self, action: String, items: Vec<Item>) {
+        if action != MENU_CREATE_AUTOMIX {
+            return;
+        }
+        let Some(seed) = items.into_iter().find_map(|item| match item {
+            Item::Song(song) => Some(song),
+            _ => None,
+        }) else {
+            diagnostic_warn("Context AutoMix ignored: menu action did not contain a song.");
+            notices::show(notices::Tone::Problem, "mix_song_required", &[]);
+            return;
+        };
+        self.create_context_mix(seed);
+    }
+}
+
 impl Automix for MixTuning {
     fn plan(
         &mut self,
@@ -831,7 +968,7 @@ impl Deciders for MixTuning {
 const MANIFEST: Manifest = Manifest {
     // LAN hosts plus Tailscale MagicDNS; raw 100.64/10 IPs are not classified as LAN by Nori.
     net: &["lan", "*.ts.net"],
-    permissions: &[Permission::PlaybackRead],
+    permissions: &[Permission::PlaybackRead, Permission::PlaybackControl],
     overrides: &[
         "autoMix.longestSec",
         "autoMix.tempoPct",
@@ -840,6 +977,7 @@ const MANIFEST: Manifest = Manifest {
         "autoMix.filters",
         "autoMix.keepPitch",
     ],
+    menu: &[MenuAction::new(MENU_CREATE_AUTOMIX, Glyph::Sparkle, &[ItemKind::Song])],
     rows: &[
         Row::new("note", RowKind::Note),
         Row::level("longest", 0.0, 40.0, 1.0, 0.0)
@@ -881,7 +1019,7 @@ const MANIFEST: Manifest = Manifest {
     ..Manifest::new("fm.nori.mix-tuning")
 };
 
-nori_plugin_sdk::plugin!(MixTuning, MANIFEST, lifecycle, automix, deciders);
+nori_plugin_sdk::plugin!(MixTuning, MANIFEST, lifecycle, automix, deciders, slots);
 
 #[cfg(test)]
 mod tests {
@@ -916,6 +1054,16 @@ mod tests {
         assert_eq!(ENGINE_HYPERBOLIC, 2);
         assert_eq!(ENGINE_DCLAP, 3);
         assert_eq!(ENGINE_ALCHEMY, 4);
+    }
+
+    #[test]
+    fn context_mix_counts_the_seed_inside_the_total_limit() {
+        assert_eq!(configured_mix_size(20.0), 20);
+        assert_eq!(mix_recommendation_count(20), 19);
+        assert_eq!(mix_recommendation_count(1), 0);
+        assert_eq!(configured_mix_size(1.0), 1);
+        assert_eq!(configured_mix_size(150.0), 100);
+        assert_eq!(configured_mix_size(f64::NAN), 20);
     }
 
     #[test]
