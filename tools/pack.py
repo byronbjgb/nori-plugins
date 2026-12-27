@@ -87,7 +87,29 @@ def manifest(wasm):
     plugin_id, version = text(), text()
     api, bits = int.from_bytes(take(4), "little"), int.from_bytes(take(4), "little")
     take(1)  # the stage
-    net, _signin, _overrides = texts(), texts(), texts()
+    stage_offset = at
+    stage = take(1)
+    net_offset = at
+    net_count = u16()
+    net = [text() for _ in range(net_count)]
+    signin, overrides = texts(), texts()
+    if os.environ.get("NORI_DEBUG_MANIFEST") == "1":
+        print(
+            "Manifest diagnostic:",
+            f"section_bytes={len(b)}",
+            f"prefix={b[:96].hex()}",
+            f"id={plugin_id!r}",
+            f"version={version!r}",
+            f"api={api}",
+            f"bits={bits}",
+            f"stage_offset={stage_offset}",
+            f"stage={stage.hex()}",
+            f"net_offset={net_offset}",
+            f"net_count={net_count}",
+            f"net={net!r}",
+            f"signin={signin!r}",
+            f"overrides={overrides!r}",
+        )
     for _ in range(u16()):  # rows: id, kind, options, four numbers, hint, unit, decimals, url
         text(), take(1), texts(), take(32), text(), text(), take(1), text()
     for _ in range(u16()):  # menu actions: id, glyph, kinds
