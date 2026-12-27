@@ -343,7 +343,7 @@ fn test_selected_engine() {
         return;
     };
     if profile.kind != "subsonic" {
-        set_connection_status("engine_status", "engine_test_wrong_profile", &[profile.kind]);
+        set_connection_status("engine_status", "engine_test_wrong_profile", &[profile.kind.clone()]);
         diagnostic_warn(&format!(
             "Selected-engine test stopped: active profile kind={} (requires Subsonic/Navidrome).",
             profile.kind
