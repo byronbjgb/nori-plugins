@@ -641,8 +641,8 @@ mod tests {
     #[test]
     fn api_url_normalization_requires_http_scheme_and_removes_trailing_slashes() {
         assert_eq!(
-            normalize_api_base(" http://192.168.1.9:8007/// ".to_string()),
-            Some("http://192.168.1.9:8007".to_string())
+            normalize_api_base(" http://audiomuse.example:8007/// ".to_string()),
+            Some("http://audiomuse.example:8007".to_string())
         );
         assert_eq!(normalize_api_base("100.64.0.2:8007".to_string()), None);
         assert_eq!(normalize_api_base("".to_string()), None);
