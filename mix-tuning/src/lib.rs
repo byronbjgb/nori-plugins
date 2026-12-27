@@ -1,7 +1,5 @@
 //! AutoMix tuning plus AudioMuse-AI recommendations for Nori's automatic queue refill.
 
-use std::collections::HashSet;
-
 use nori_plugin_sdk::http::{Method, Request};
 use nori_plugin_sdk::types::{Header, Song, Value};
 use nori_plugin_sdk::{rows, session, settings, Category, Deciders, Lifecycle, Manifest, Permission, Row, RowKind};
@@ -304,26 +302,8 @@ impl Deciders for MixTuning {
         }
         let seed_id = seed.id.clone();
 
-        let queue_length = session::queue_length();
-        let mut queue_start = 0;
-        let mut already_queued = HashSet::new();
-        while queue_start < queue_length {
-            let requested = queue_length.saturating_sub(queue_start).min(500);
-            let page = session::queue(queue_start, requested);
-            if page.is_empty() {
-                break;
-            }
-            queue_start += page.len() as u32;
-            already_queued.extend(page.into_iter().map(|song| song.id));
-        }
-        already_queued.extend(queue_tail.into_iter().map(|song| song.id));
-
         let tracks = recommendations(&seed_id, count)?;
-        let selected: Vec<String> = tracks
-            .into_iter()
-            .filter(|id| !already_queued.contains(id))
-            .take(count as usize)
-            .collect();
+        let selected: Vec<String> = tracks.into_iter().take(count as usize).collect();
 
         if selected.is_empty() {
             None
