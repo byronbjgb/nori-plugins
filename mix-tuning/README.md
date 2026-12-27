@@ -12,7 +12,9 @@ Choose any of the five AudioMuse-AI engines:
 - **DCLAP** — `POST /api/clap/search_by_song`; requires the DCLAP index.
 - **Song Alchemy** — `POST /api/alchemy`; uses the current song as its ADD item and the configured temperature.
 
-Similar Song is the default engine. Nori stores Choice values as zero-based option indexes. The API URL defaults to `http://192.168.1.9:8007`. Configure an API token if AudioMuse-AI authentication is enabled. The optional server name is for AudioMuse-AI multi-server installations.
+Similar Song is the default engine. Nori stores Choice values as zero-based option indexes. Configure a **Primary server address** in the plugin settings; there is no built-in server address. An optional **Secondary server address** can be used as a fallback (for example, a Tailscale IP or MagicDNS name when away from home). The same optional Bearer API token is sent to both addresses. Each address has its own **Test connection** action and live status line, which checks `GET /api/health`. The optional server name is for AudioMuse-AI multi-server installations.
+
+For AutoMix recommendations and Smart Fade, the plugin tries the primary address first. If the request cannot be completed successfully (network error, non-2xx response or invalid JSON), it retries the secondary address. If neither address is configured or both fail, Nori retains its native AutoMix refill.
 
 ## Recommendations per Mix
 
