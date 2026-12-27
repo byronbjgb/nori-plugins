@@ -1,8 +1,11 @@
 //! AutoMix tuning plus AudioMuse-AI recommendations for Nori's automatic queue refill.
 
+use std::collections::{HashMap, HashSet};
+
+use nori_plugin_sdk::automix::{Analysis, Transition};
 use nori_plugin_sdk::http::{Method, Request};
 use nori_plugin_sdk::types::{Header, Song, Value};
-use nori_plugin_sdk::{rows, session, settings, Category, Deciders, Lifecycle, Manifest, Permission, Row, RowKind};
+use nori_plugin_sdk::{rows, session, settings, Automix, Category, Deciders, Lifecycle, Manifest, Permission, Row, RowKind};
 
 const TEMPOS: [f64; 7] = [0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0];
 const PARTS: [(&str, &str); 4] = [
@@ -12,16 +15,18 @@ const PARTS: [(&str, &str); 4] = [
     ("keep_pitch", "autoMix.keepPitch"),
 ];
 const DEFAULT_API_URL: &str = "http://192.168.1.9:8007";
-// Nori Choice values are zero-based option indexes, as defined by Row::choice.
-const ENGINE_SIMILAR: u32 = 0;
-const ENGINE_LYRICS: u32 = 1;
-const ENGINE_HYPERBOLIC: u32 = 2;
-const ENGINE_DCLAP: u32 = 3;
-const ENGINE_ALCHEMY: u32 = 4;
 const MAX_TRACKS_PER_MIX: u32 = 20;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SmartFadeCue {
+    out_end_ms: u32,
+    in_start_ms: u32,
+}
+
 #[derive(Default)]
-struct MixTuning;
+struct MixTuning {
+    smart_fade_cues: HashMap<(String, String), SmartFadeCue>,
+}
 
 fn laid(row: &str, value: &Value) -> Option<(&'static str, Option<Value>)> {
     match (row, value) {
@@ -57,20 +62,6 @@ fn text_setting(row: &str) -> Option<String> {
     match rows::get(row) {
         Some(Value::Text(value)) => Some(value),
         _ => None,
-    }
-}
-
-fn choice_setting(row: &str, default: u32) -> u32 {
-    match rows::get(row) {
-        Some(Value::Choice(value)) => value,
-        _ => default,
-    }
-}
-
-fn level_setting(row: &str, default: f64) -> f64 {
-    match rows::get(row) {
-        Some(Value::Level(value)) if value.is_finite() => value,
-        _ => default,
     }
 }
 
@@ -150,84 +141,20 @@ fn recommendations(seed_id: &str, count: u32) -> Option<Vec<String>> {
         return None;
     }
 
-    let engine = choice_setting("engine", ENGINE_SIMILAR);
-    let base = api_base();
-    let server = server_parameter();
+    let mut payload = serde_json::json!({
+        "item_id": seed_id,
+        "limit": count,
+        "eliminate_duplicates": switch_setting("eliminate_duplicates", true),
+    });
+    if let Some((key, value)) = server_parameter() {
+        payload[key] = serde_json::Value::String(value);
+    }
 
-    let response = match engine {
-        ENGINE_SIMILAR => {
-            let mut query = format!(
-                "item_id={}&n={}&eliminate_duplicates={}&radius_similarity={}",
-                query_escape(seed_id),
-                count,
-                switch_setting("eliminate_duplicates", true),
-                switch_setting("radius_similarity", true),
-            );
-            if let Some((key, value)) = server {
-                query.push('&');
-                query.push_str(key);
-                query.push('=');
-                query.push_str(&query_escape(&value));
-            }
-            fetch_json(Method::Get, format!("{base}/api/similar_tracks?{query}"), None)?
-        }
-        ENGINE_LYRICS => {
-            let mut payload = serde_json::json!({
-                "item_id": seed_id,
-                "limit": count.saturating_add(1),
-            });
-            if let Some((key, value)) = server {
-                payload[key] = serde_json::Value::String(value);
-            }
-            fetch_json(
-                Method::Post,
-                format!("{base}/api/sem_grove/search"),
-                Some(serde_json::to_vec(&payload).ok()?),
-            )?
-        }
-        ENGINE_HYPERBOLIC => {
-            let mut payload = serde_json::json!({"item_id": seed_id, "limit": count});
-            if let Some((key, value)) = server {
-                payload[key] = serde_json::Value::String(value);
-            }
-            fetch_json(
-                Method::Post,
-                format!("{base}/api/hyperbolic/similar"),
-                Some(serde_json::to_vec(&payload).ok()?),
-            )?
-        }
-        ENGINE_DCLAP => {
-            let mut payload = serde_json::json!({
-                "item_id": seed_id,
-                "limit": count,
-                "eliminate_duplicates": switch_setting("eliminate_duplicates", true),
-            });
-            if let Some((key, value)) = server {
-                payload[key] = serde_json::Value::String(value);
-            }
-            fetch_json(
-                Method::Post,
-                format!("{base}/api/clap/search_by_song"),
-                Some(serde_json::to_vec(&payload).ok()?),
-            )?
-        }
-        ENGINE_ALCHEMY => {
-            let mut payload = serde_json::json!({
-                "items": [{"id": seed_id, "op": "ADD"}],
-                "n": count,
-                "temperature": level_setting("alchemy_temp", 1.0).clamp(0.0, 10.0),
-            });
-            if let Some((key, value)) = server {
-                payload[key] = serde_json::Value::String(value);
-            }
-            fetch_json(
-                Method::Post,
-                format!("{base}/api/alchemy"),
-                Some(serde_json::to_vec(&payload).ok()?),
-            )?
-        }
-        _ => return None,
-    };
+    let response = fetch_json(
+        Method::Post,
+        format!("{}/api/clap/search_by_song", api_base()),
+        Some(serde_json::to_vec(&payload).ok()?),
+    )?;
 
     extract_track_ids(response, count, seed_id)
 }
@@ -265,6 +192,107 @@ fn extract_track_ids(response: serde_json::Value, count: u32, seed_id: &str) -> 
     (!ids.is_empty()).then_some(ids)
 }
 
+fn seconds_to_ms(track: &serde_json::Value, field: &str) -> Option<u32> {
+    let seconds = track.get(field)?.as_f64()?;
+    if !seconds.is_finite() || seconds < 0.0 || seconds > u32::MAX as f64 / 1_000.0 {
+        return None;
+    }
+    Some((seconds * 1_000.0).round() as u32)
+}
+
+fn parse_smart_fade_order(
+    response: serde_json::Value,
+    seed_id: &str,
+    original_ids: &[String],
+) -> Option<(Vec<String>, HashMap<(String, String), SmartFadeCue>)> {
+    let results = response.get("results")?.as_array()?;
+    let mut allowed = HashSet::with_capacity(original_ids.len() + 1);
+    allowed.insert(seed_id.to_string());
+    allowed.extend(original_ids.iter().cloned());
+
+    let mut returned = Vec::new();
+    let mut seen = HashSet::new();
+    let mut cues_by_id = HashMap::new();
+
+    for track in results {
+        let Some(id) = track.get("item_id").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        if !allowed.contains(id) || !seen.insert(id.to_string()) {
+            continue;
+        }
+        cues_by_id.insert(
+            id.to_string(),
+            (
+                seconds_to_ms(track, "fade_in_seconds"),
+                seconds_to_ms(track, "fade_out_seconds"),
+            ),
+        );
+        returned.push(id.to_string());
+    }
+
+    if !returned.iter().any(|id| id != seed_id) {
+        return None;
+    }
+
+    // The seed must remain first. Any DCLAP result omitted by Smart Fade is retained
+    // at the end rather than silently discarded.
+    let mut full_order = vec![seed_id.to_string()];
+    for id in returned {
+        if id != seed_id && !full_order.contains(&id) {
+            full_order.push(id);
+        }
+    }
+    for id in original_ids {
+        if !full_order.contains(id) {
+            full_order.push(id.clone());
+        }
+    }
+
+    let mut pair_cues = HashMap::new();
+    for pair in full_order.windows(2) {
+        let out_end_ms = cues_by_id.get(&pair[0]).and_then(|(_, out)| *out);
+        let in_start_ms = cues_by_id.get(&pair[1]).and_then(|(input, _)| *input);
+        if let (Some(out_end_ms), Some(in_start_ms)) = (out_end_ms, in_start_ms) {
+            pair_cues.insert(
+                (pair[0].clone(), pair[1].clone()),
+                SmartFadeCue { out_end_ms, in_start_ms },
+            );
+        }
+    }
+
+    Some((full_order.into_iter().skip(1).collect(), pair_cues))
+}
+
+fn smart_fade_recommendations(
+    seed_id: &str,
+    tracks: &[String],
+) -> Option<(Vec<String>, HashMap<(String, String), SmartFadeCue>)> {
+    if tracks.is_empty() {
+        return None;
+    }
+
+    let mut item_ids = Vec::with_capacity(tracks.len() + 1);
+    item_ids.push(seed_id.to_string());
+    item_ids.extend(tracks.iter().cloned());
+
+    let mut payload = serde_json::json!({
+        "item_ids": item_ids,
+        "keep_order": false,
+    });
+    if let Some((key, value)) = server_parameter() {
+        payload[key] = serde_json::Value::String(value);
+    }
+
+    let response = fetch_json(
+        Method::Post,
+        format!("{}/api/recording_search/smart_fade", api_base()),
+        Some(serde_json::to_vec(&payload).ok()?),
+    )?;
+
+    parse_smart_fade_order(response, seed_id, tracks)
+}
+
 impl Lifecycle for MixTuning {
     fn start(&mut self) {
         for row in ["longest", "tempo"]
@@ -282,6 +310,30 @@ impl Lifecycle for MixTuning {
     }
 }
 
+impl Automix for MixTuning {
+    fn plan(
+        &mut self,
+        outgoing: Song,
+        incoming: Song,
+        _out: Option<Analysis>,
+        _in_: Option<Analysis>,
+        nori: Transition,
+    ) -> Option<Transition> {
+        if !switch_setting("smart_fade", false) {
+            return None;
+        }
+
+        let key = (outgoing.id, incoming.id);
+        let cue = self.smart_fade_cues.get(&key)?;
+        let mut plan = nori;
+        // AudioMuse gives the song's end cue; Nori expects the beginning of
+        // its transition. Keep Nori's duration and move its incoming cue.
+        plan.out_start_ms = cue.out_end_ms.saturating_sub(plan.duration_ms);
+        plan.in_start_ms = cue.in_start_ms;
+        Some(plan)
+    }
+}
+
 impl Deciders for MixTuning {
     fn autofill(
         &mut self,
@@ -289,6 +341,7 @@ impl Deciders for MixTuning {
         _nori: Vec<String>,
         count: u32,
     ) -> Option<Vec<String>> {
+        self.smart_fade_cues.clear();
         if !switch_setting("audiomuse_enabled", true)
             || !matches!(settings::effective("autoMix"), Some(Value::Choice(mode)) if mode > 0)
         {
@@ -318,6 +371,19 @@ impl Deciders for MixTuning {
         }
 
         let tracks = recommendations(&seed_id, count)?;
+        let tracks = if switch_setting("smart_fade", false) {
+            match smart_fade_recommendations(&seed_id, &tracks) {
+                Some((ordered, cues)) => {
+                    self.smart_fade_cues = cues;
+                    ordered
+                }
+                // Smart Fade needs AudioMuse's neural-fingerprint index. If it is
+                // unavailable, retain the valid DCLAP recommendations unchanged.
+                None => tracks,
+            }
+        } else {
+            tracks
+        };
         let selected: Vec<String> = tracks.into_iter().take(count as usize).collect();
 
         if selected.is_empty() {
@@ -351,14 +417,8 @@ const MANIFEST: Manifest = Manifest {
         Row::switch("keep_pitch", true),
         Row::new("audio_section", RowKind::Section),
         Row::switch("audiomuse_enabled", true),
-        Row::choice(
-            "engine",
-            &["similar_song", "lyrics_by_song", "hyperbolic", "dclap", "song_alchemy"],
-            ENGINE_SIMILAR,
-        ),
-        Row::level("alchemy_temp", 0.0, 10.0, 0.1, 1.0).hint("alchemy_hint"),
         Row::switch("eliminate_duplicates", true).hint("duplicates_hint"),
-        Row::switch("radius_similarity", true).hint("radius_hint"),
+        Row::switch("smart_fade", false).hint("smart_fade_hint"),
         Row::new("api_url", RowKind::Text).hint("api_url_hint"),
         Row::new("api_token", RowKind::Secret).hint("api_token_hint"),
         Row::new("server", RowKind::Text).hint("server_hint"),
@@ -367,20 +427,11 @@ const MANIFEST: Manifest = Manifest {
     ..Manifest::new("fm.nori.mix-tuning")
 };
 
-nori_plugin_sdk::plugin!(MixTuning, MANIFEST, lifecycle, deciders);
+nori_plugin_sdk::plugin!(MixTuning, MANIFEST, lifecycle, automix, deciders);
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn engine_choices_follow_noris_zero_based_choice_indexes() {
-        assert_eq!(ENGINE_SIMILAR, 0);
-        assert_eq!(ENGINE_LYRICS, 1);
-        assert_eq!(ENGINE_HYPERBOLIC, 2);
-        assert_eq!(ENGINE_DCLAP, 3);
-        assert_eq!(ENGINE_ALCHEMY, 4);
-    }
 
     #[test]
     fn mix_recommendations_are_capped_at_twenty_tracks() {
@@ -410,6 +461,44 @@ mod tests {
             extract_track_ids(response, 2, "seed"),
             Some(vec!["track-a".to_string(), "track-b".to_string()])
         );
+    }
+
+    #[test]
+    fn smart_fade_reorders_only_requested_tracks_and_builds_adjacent_cues() {
+        let response = serde_json::json!({
+            "results": [
+                {"item_id": "seed", "fade_in_seconds": 0.0, "fade_out_seconds": 100.0},
+                {"item_id": "track-b", "fade_in_seconds": 5.0, "fade_out_seconds": 150.0},
+                {"item_id": "unrequested", "fade_in_seconds": 2.0, "fade_out_seconds": 3.0},
+                {"item_id": "track-a", "fade_in_seconds": 10.0, "fade_out_seconds": 200.0},
+                {"item_id": "track-b", "fade_in_seconds": 5.0, "fade_out_seconds": 150.0}
+            ]
+        });
+        let original = vec!["track-a".to_string(), "track-b".to_string()];
+        let (ordered, cues) = parse_smart_fade_order(response, "seed", &original).unwrap();
+
+        assert_eq!(ordered, vec!["track-b".to_string(), "track-a".to_string()]);
+        assert_eq!(
+            cues.get(&("seed".to_string(), "track-b".to_string())),
+            Some(&SmartFadeCue { out_end_ms: 100_000, in_start_ms: 5_000 })
+        );
+        assert_eq!(
+            cues.get(&("track-b".to_string(), "track-a".to_string())),
+            Some(&SmartFadeCue { out_end_ms: 150_000, in_start_ms: 10_000 })
+        );
+    }
+
+    #[test]
+    fn smart_fade_parser_keeps_candidates_missing_from_its_response() {
+        let response = serde_json::json!({
+            "results": [
+                {"item_id": "seed", "fade_in_seconds": 0.0, "fade_out_seconds": 80.0},
+                {"item_id": "track-b", "fade_in_seconds": 4.0, "fade_out_seconds": 90.0}
+            ]
+        });
+        let original = vec!["track-a".to_string(), "track-b".to_string()];
+        let (ordered, _) = parse_smart_fade_order(response, "seed", &original).unwrap();
+        assert_eq!(ordered, vec!["track-b".to_string(), "track-a".to_string()]);
     }
 
     #[test]
