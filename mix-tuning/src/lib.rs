@@ -390,17 +390,21 @@ mod tests {
 
     #[test]
     fn tuning_rows_keep_their_original_override_behavior() {
-        assert_eq!(
-            laid("tempo", &Value::Choice(4)),
-            Some(("autoMix.tempoPct", Some(Value::Level(4.0))))
-        );
-        assert_eq!(
-            laid("beat_match", &Value::Switch(false)),
-            Some(("autoMix.beatMatch", Some(Value::Switch(false))))
-        );
-        assert_eq!(
-            laid("keep_pitch", &Value::Switch(true)),
-            Some(("autoMix.keepPitch", None))
-        );
+        match laid("tempo", &Value::Choice(4)) {
+            Some(("autoMix.tempoPct", Some(Value::Level(value)))) => {
+                assert!((value - 4.0).abs() < f64::EPSILON);
+            }
+            _ => panic!("tempo choice should map to a 4.0 percentage override"),
+        }
+
+        match laid("beat_match", &Value::Switch(false)) {
+            Some(("autoMix.beatMatch", Some(Value::Switch(false)))) => {}
+            _ => panic!("disabled beat matching should set the false override"),
+        }
+
+        match laid("keep_pitch", &Value::Switch(true)) {
+            Some(("autoMix.keepPitch", None)) => {}
+            _ => panic!("enabled keep-pitch should clear the override"),
+        }
     }
 }
