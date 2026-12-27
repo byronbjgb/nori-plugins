@@ -1,6 +1,7 @@
 name: Verify Mix Tuning
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - feature/audiomuse-mix-tuning
