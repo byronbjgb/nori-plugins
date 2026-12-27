@@ -190,7 +190,7 @@ fn test_connection(setting: &str, status_row: &str) {
 
     let result = nori_plugin_sdk::http::fetch(&Request {
         method: Method::Get,
-        url: format!("{base}/api/health"),
+        url: format!("{base}/api/active_tasks"),
         headers: auth_headers(false),
         body: None,
         timeout_ms: Some(8_000),
