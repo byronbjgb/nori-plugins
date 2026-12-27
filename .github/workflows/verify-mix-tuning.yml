@@ -1,0 +1,40 @@
+name: Verify Mix Tuning
+
+on:
+  push:
+    branches:
+      - feature/audiomuse-mix-tuning
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.97.1
+          targets: wasm32-wasip2
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Run Mix Tuning tests
+        run: cargo test -p mix-tuning --locked
+
+      - name: Build and package Nori plugin
+        run: python3 tools/pack.py mix-tuning
+
+      - name: Upload installable plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: mix-tuning-0.4.0-noriplugin
+          path: dist/mix-tuning-0.4.0.noriplugin
+          if-no-files-found: error
