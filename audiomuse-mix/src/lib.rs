@@ -29,6 +29,8 @@ fn smart_fade_points(cue: SmartFadeCue, duration_ms: u32) -> (u32, u32) {
 #[derive(Default)]
 struct AudioMuseMix {
     smart_fade_cues: HashMap<(String, String), SmartFadeCue>,
+    mix_generation: u64,
+    last_orders: HashMap<String, Vec<String>>,
 }
 
 fn text_setting(row: &str) -> Option<String> {
@@ -367,6 +369,43 @@ fn mix_limit(nori_count: u32, configured_count: f64) -> u32 {
     nori_count.min(configured.clamp(1, MAX_TRACKS_PER_MIX))
 }
 
+/// Shuffles only the recommendations; the seed song is managed separately and stays first.
+/// A per-plugin generation counter makes repeated requests for the same seed produce
+/// a new order, while the previous-order check guarantees no immediate repeat.
+fn shuffle_recommendations(
+    seed_id: &str,
+    mut tracks: Vec<String>,
+    generation: u64,
+    previous: Option<&[String]>,
+) -> Vec<String> {
+    if tracks.len() < 2 {
+        return tracks;
+    }
+
+    // FNV-1a mixes the seed ID with the invocation counter to initialize xorshift64.
+    let mut state = 0xcbf29ce484222325_u64 ^ generation;
+    for byte in seed_id.bytes() {
+        state ^= byte as u64;
+        state = state.wrapping_mul(0x100000001b3);
+    }
+    if state == 0 {
+        state = 0x9e3779b97f4a7c15;
+    }
+
+    for index in (1..tracks.len()).rev() {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let other = (state % (index as u64 + 1)) as usize;
+        tracks.swap(index, other);
+    }
+
+    if previous.is_some_and(|old| old == tracks.as_slice()) {
+        tracks.rotate_left(1);
+    }
+    tracks
+}
+
 fn recommendations(seed_id: &str, count: u32) -> Option<Vec<String>> {
     if seed_id.is_empty() || count == 0 {
         diagnostic_warn("Recommendation request skipped: empty seed ID or requested count is zero.");
@@ -603,7 +642,9 @@ fn smart_fade_recommendations(
 
     let mut payload = serde_json::json!({
         "item_ids": item_ids,
-        "keep_order": false,
+        // Preserve the plugin's randomized sequence while still asking AudioMuse
+        // for fade cues for each adjacent pair.
+        "keep_order": true,
     });
     if let Some((key, value)) = server_parameter() {
         payload[key] = serde_json::Value::String(value);
@@ -694,6 +735,22 @@ fn find_context_mix_start(before: &[String], after: &[String], expected: &[Strin
 }
 
 impl AudioMuseMix {
+    fn randomize_tracks(&mut self, seed_id: &str, tracks: Vec<String>) -> Vec<String> {
+        if tracks.len() < 2 {
+            return tracks;
+        }
+        self.mix_generation = self.mix_generation.wrapping_add(1);
+        let previous = self.last_orders.get(seed_id).cloned();
+        let ordered = shuffle_recommendations(
+            seed_id,
+            tracks,
+            self.mix_generation,
+            previous.as_deref(),
+        );
+        self.last_orders.insert(seed_id.to_string(), ordered.clone());
+        ordered
+    }
+
     /// Builds a complete mix from the song selected in Nori's context menu.
     /// Nori inserts hand-added songs according to queue-hand rules, not necessarily at
     /// the physical end. Match the inserted sequence before removing the old entries.
@@ -737,6 +794,7 @@ impl AudioMuseMix {
             };
             tracks
         };
+        let mut tracks = self.randomize_tracks(&seed.id, tracks);
 
         if switch_setting("smart_fade", false) && !tracks.is_empty() {
             diagnostic_info("Context AutoMix: applying optional AudioMuse Smart Fade ordering.");
@@ -907,6 +965,7 @@ impl Deciders for AudioMuseMix {
             diagnostic_warn("AutoMix autofill fallback: AudioMuse did not provide usable recommendations; keeping Nori's native refill.");
             return None;
         };
+        let tracks = self.randomize_tracks(&seed_id, tracks);
 
         let tracks = if switch_setting("smart_fade", false) {
             diagnostic_info("Smart Fade enabled: requesting AudioMuse recording-search reorder and fade cues.");
@@ -1084,6 +1143,40 @@ mod tests {
     fn api_query_escapes_non_url_characters() {
         assert_eq!(query_escape("track 1/2"), "track%201%2F2");
         assert_eq!(query_escape("abc-_.~"), "abc-_.~");
+    }
+
+    #[test]
+    fn repeated_requests_shuffle_same_recommendations_without_repeating_last_order() {
+        let original = vec![
+            "a".to_string(),
+            "b".to_string(),
+            "c".to_string(),
+            "d".to_string(),
+            "e".to_string(),
+        ];
+        let first = shuffle_recommendations("seed", original.clone(), 1, None);
+        let second = shuffle_recommendations("seed", original.clone(), 2, Some(&first));
+        let third = shuffle_recommendations("seed", original.clone(), 3, Some(&second));
+
+        assert_ne!(first, second);
+        assert_ne!(second, third);
+        let mut first_sorted = first.clone();
+        let mut second_sorted = second.clone();
+        let mut third_sorted = third.clone();
+        first_sorted.sort();
+        second_sorted.sort();
+        third_sorted.sort();
+        let mut expected = original;
+        expected.sort();
+        assert_eq!(first_sorted, expected);
+        assert_eq!(second_sorted, expected);
+        assert_eq!(third_sorted, expected);
+    }
+
+    #[test]
+    fn shuffle_keeps_single_recommendation_unchanged() {
+        let tracks = vec!["only-track".to_string()];
+        assert_eq!(shuffle_recommendations("seed", tracks.clone(), 1, None), tracks);
     }
 
     #[test]
